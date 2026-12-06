@@ -53,3 +53,20 @@
   .job-detail-page .job-detail-tab { font-size: 11px; padding: 8px 10px; }
   .job-detail-page .job-detail-panel > div[style*='repeat(4'] { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
+.job-invoice-editor { max-width: 980px; }
+.job-invoice-editor .modal-body { display: grid; gap: 16px; background: var(--color-bg); }
+.job-invoice-step { min-width: 0; padding: 16px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface); overflow-wrap: anywhere; }
+.job-invoice-step > small { color: var(--color-text-muted); }
+.job-invoice-step h4 { margin: 4px 0 14px; font-size: 1rem; }
+.job-invoice-count { padding: 2px 7px; border-radius: 6px; background: #e6f4f0; color: #155e55; }
+.job-invoice-review { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+.job-invoice-summary dl { display: grid; gap: 8px; margin: 0; }
+.job-invoice-summary dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.job-invoice-summary dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.job-invoice-summary dl > div:nth-child(3) { border-top: 1px solid var(--color-border); padding-top: 10px; font-weight: 700; }
+@media (max-width: 650px) {
+  .job-invoice-review, .job-invoice-step .detail-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.job-invoice-payment { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 16px; }
+.job-invoice-payment label { flex: 1 1 140px; min-width: 0; }
+.job-invoice-payment label > :is(input, select) { margin-top: 4px; }

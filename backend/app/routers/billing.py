@@ -1,10 +1,12 @@
-from datetime import timedelta
+from datetime import date, timedelta
+from collections import defaultdict
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from io import BytesIO
 from html import escape
 from typing import List, Optional
-from ..models.billing import BillingCreate, BillingResponse
+from pydantic import BaseModel, Field
+from ..models.billing import BillingCreate, BillingResponse, PaymentMode
 from ..auth.utils import create_access_token, decode_token, require_admin, require_admin_or_manager, require_any
 from ..database import get_db
 from ..utils.id_generator import generate_billing_id
@@ -53,7 +55,7 @@ def calc_profit(invoice: float, collected: float, expense: float, material: floa
     return round(profit, 2), round(pct, 2)
 
 
-async def _compute_material_amount(db, job_id: str, usage_docs=None) -> float:
+async def _compute_material_amount(db, job_id: str, usage_docs=None, prices=None) -> float:
     if usage_docs is None:
         usage_docs = await db.job_inventory_usage.find({"job_id": job_id}).to_list(None)
     if not usage_docs:
@@ -65,7 +67,9 @@ async def _compute_material_amount(db, job_id: str, usage_docs=None) -> float:
         if qty <= 0:
             continue
         unit_amount = usage.get("unit_selling_price")
-        if unit_amount is None:
+        if unit_amount is None and prices is not None:
+            unit_amount = prices.get(usage.get("barcode"), 0)
+        elif unit_amount is None:
             inv_item = await db.inventory.find_one({"barcode": usage.get("barcode")})
             unit_amount = float((inv_item or {}).get("selling_price", 0) or 0)
         else:
@@ -74,12 +78,13 @@ async def _compute_material_amount(db, job_id: str, usage_docs=None) -> float:
     return round(total, 2)
 
 
-async def reconcile_materials(db, billing: dict) -> dict:
+async def reconcile_materials(db, billing: dict, usage=None, prices=None) -> dict:
     # Preserve the service charge while incorporating subsequently verified items.
-    usage = await db.job_inventory_usage.find({"job_id": billing["job_id"]}).to_list(None)
+    if usage is None:
+        usage = await db.job_inventory_usage.find({"job_id": billing["job_id"]}).to_list(None)
     if not usage:
         return billing
-    material = await _compute_material_amount(db, billing["job_id"], usage)
+    material = await _compute_material_amount(db, billing["job_id"], usage, prices)
     service = billing.get("service_amount")
     if service is None or (not service and billing.get("invoice_amount", 0) > billing.get("material_amount", 0)):
         service = max(0, float(billing.get("invoice_amount", 0) or 0) - float(billing.get("material_amount", 0) or 0))
@@ -112,6 +117,8 @@ def _fmt(b: dict) -> dict:
         "collected_amount": b.get("collected_amount"),
         "payment_mode": b.get("payment_mode"),
         "payment_id": b.get("payment_id"),
+        "payment_received_date": b.get("payment_received_date"),
+        "report_sent_at": b.get("report_sent_at"),
         "service_amount": b.get("service_amount", max(0, float(b.get("invoice_amount", 0) or 0) - float(b.get("material_amount", 0) or 0))),
         "amc_service_waiver": b.get("amc_service_waiver", 0),
         "amc_product_discount": b.get("amc_product_discount", 0),
@@ -125,10 +132,11 @@ async def list_billing(
     date_from: Optional[str] = Query(None, description="YYYY-MM-DD"),
     date_to: Optional[str] = Query(None, description="YYYY-MM-DD"),
     technician_name: Optional[str] = Query(None),
+    job_id: Optional[str] = Query(None),
     _=Depends(require_admin_or_manager)
 ):
     db = get_db()
-    query = {}
+    query = {"job_id": job_id} if job_id else {}
     if date_from or date_to:
         query["complete_date"] = {}
         if date_from:
@@ -141,9 +149,20 @@ async def list_billing(
         staff = await db.staff.find({}).to_list(None)
         ids = [s.get("staff_id") for s in staff if technician_name.strip().lower() in [(s.get("name") or s.get("full_name") or "").strip().lower(), (s.get("staff_id") or "").lower()]]
         jobs = await db.jobs.find({"assigned_staff_id": {"$in": ids}}).to_list(None)
-        query["job_id"] = {"$in": [j["job_id"] for j in jobs]}
+        query["job_id"] = {"$in": [j["job_id"] for j in jobs if not job_id or j["job_id"] == job_id]}
     billing = await db.billing.find(query).sort("complete_date", -1).to_list(None)
-    return [_fmt(await reconcile_materials(db, b)) for b in billing]
+    if not billing:
+        return []
+    usage_by_job = defaultdict(list)
+    usage = await db.job_inventory_usage.find({"job_id": {"$in": [b["job_id"] for b in billing]}}).to_list(None)
+    for item in usage:
+        usage_by_job[item["job_id"]].append(item)
+    barcodes = list({item.get("barcode") for item in usage if item.get("unit_selling_price") is None})
+    prices = {}
+    if barcodes:
+        async for item in db.inventory.find({"barcode": {"$in": barcodes}}):
+            prices.setdefault(item.get("barcode"), float(item.get("selling_price") or 0))
+    return [_fmt(await reconcile_materials(db, b, usage_by_job[b["job_id"]], prices)) for b in billing]
 
 
 @router.post("/", response_model=BillingResponse)
@@ -361,6 +380,9 @@ async def update_billing(billing_id: str, data: BillingCreate, _=Depends(require
         raise HTTPException(status_code=404, detail="Billing record not found")
     if existing["job_id"] != data.job_id:
         raise HTTPException(status_code=400, detail="Billing job cannot be changed")
+    for field in ("collected_amount", "payment_mode", "payment_id"):
+        if field not in data.model_fields_set:
+            setattr(data, field, existing.get(field))
     profit, profit_pct = calc_profit(data.invoice_amount, data.collected_amount or 0.0, data.expense, data.material_amount)
     update_data = {
         "invoice_amount": data.invoice_amount,
@@ -398,6 +420,39 @@ async def mark_bill_sent(billing_id: str, user=Depends(require_admin)):
     if not result.matched_count and not await db.billing.find_one({"billing_id": billing_id}):
         raise HTTPException(404, "Billing record not found")
     return {"message": "Bill marked as sent"}
+
+
+class PaymentEntry(BaseModel):
+    amount: float = Field(gt=0, allow_inf_nan=False)
+    payment_mode: PaymentMode
+    payment_id: Optional[str] = Field(None, max_length=200)
+    payment_received_date: Optional[date] = None
+
+
+@router.post("/{billing_id}/payments", response_model=BillingResponse)
+async def record_payment(billing_id: str, data: PaymentEntry, _=Depends(require_admin)):
+    today = date.fromisoformat(today_ist_str())
+    received = data.payment_received_date or today
+    if received > today:
+        raise HTTPException(400, "Payment received date cannot be in the future")
+    db = get_db()
+    bill = await db.billing.find_one({"billing_id": billing_id})
+    if not bill:
+        raise HTTPException(404, "Billing record not found")
+    collected = bill.get("collected_amount")
+    total = round(float(collected or 0) + data.amount, 2)
+    if total <= float(collected or 0):
+        raise HTTPException(400, "Enter at least one paisa")
+    changes = {"collected_amount": total, "payment_mode": data.payment_mode, "payment_id": data.payment_id,
+               "payment_received_date": received.isoformat()}
+    changes.update(billing_history(bill, {**bill, **changes}, payment_received_date=received.isoformat()))
+    result = await db.billing.find_one_and_update(
+        {"billing_id": billing_id, "invoice_amount": bill["invoice_amount"], "collected_amount": collected, "report_history": bill.get("report_history")},
+        {"$set": changes}, return_document=True,
+    )
+    if not result:
+        raise HTTPException(409, "Billing changed. Refresh and retry.")
+    return _fmt(result)
 
 
 @router.get("/summary/monthly")

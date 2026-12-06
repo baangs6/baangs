@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { MdAdd, MdClose, MdDelete, MdEdit } from 'react-icons/md';
 import { inventoryApi, jobsApi } from '../api';
 import { useAuth } from '../context/useAuth';
@@ -8,7 +9,7 @@ import { groupJobItems } from '../utils/groupJobItems';
 const money = value => Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const serialNumbers = stock => [...new Set([...(stock?.serial_numbers || []), ...(stock?.serial_number || '').split(',')].map(value => String(value).trim()).filter(Boolean))];
 
-export default function JobItemsEditor({ job, onSaved }) {
+export default function JobItemsEditor({ job, onSaved, invoice = false }) {
   const { user } = useAuth();
   const canEdit = ['admin', 'manager'].includes(user?.role);
   const dialog = useRef(null);
@@ -77,6 +78,7 @@ export default function JobItemsEditor({ job, onSaved }) {
 
   const save = async event => {
     event.preventDefault();
+    event.stopPropagation();
     setSaving(true);
     setError('');
     try {
@@ -99,13 +101,13 @@ export default function JobItemsEditor({ job, onSaved }) {
 
   const total = displayed.reduce((sum, row) => sum + Number(row.quantity_used || 0) * Number(row.unit_selling_price || 0), 0);
   return (
-    <section className="job-detail-panel job-items-section">
+    <div className={invoice ? undefined : 'job-detail-panel job-items-section'}>
       <div className="job-items-heading">
-        <h3 className="job-detail-section-title">Products Used</h3>
-        {canEdit && <button className="btn btn-secondary btn-sm" onClick={startEditing}><MdEdit /> Edit Items</button>}
+        {!invoice && <h3 className="job-detail-section-title">Products Used</h3>}
+        {canEdit && <button type="button" className="btn btn-secondary btn-sm" onClick={startEditing}>{invoice ? <MdAdd /> : <MdEdit />} {invoice ? 'Add / Edit Items' : 'Edit Items'}</button>}
       </div>
       {!open && error && <p role="alert" className="job-items-error">{error}</p>}
-      <div className="table-wrapper">
+      {!invoice && <div className="table-wrapper">
         <table className="table">
           <thead><tr><th>Product</th><th>Serial Number</th><th>Quantity</th><th>Unit Price</th><th>Amount</th></tr></thead>
           <tbody>{productGroups.map((row, index) => <tr key={row._id || index}>
@@ -114,8 +116,8 @@ export default function JobItemsEditor({ job, onSaved }) {
             <td>Rs {money(row.quantity_used * row.unit_selling_price)}</td>
           </tr>)}{!job.inventory_used?.length && <tr><td colSpan={5}>No products recorded</td></tr>}</tbody>
         </table>
-      </div>
-      {open && <dialog ref={dialog} className="job-items-dialog" aria-labelledby="job-items-title"
+      </div>}
+      {open && createPortal(<dialog ref={dialog} className="job-items-dialog" aria-labelledby="job-items-title"
         onCancel={event => { if (saving) event.preventDefault(); else setOpen(false); }}>
         <form onSubmit={save}>
           <div className="modal-header"><h3 id="job-items-title">Edit Job Items</h3>
@@ -162,7 +164,7 @@ export default function JobItemsEditor({ job, onSaved }) {
           <div className="modal-footer"><button type="button" className="btn btn-secondary" disabled={saving} onClick={() => setOpen(false)}>Cancel</button>
             <button className="btn btn-primary" disabled={loading || saving || !version}>{saving ? 'Saving...' : 'Save Items'}</button></div>
         </form>
-      </dialog>}
-    </section>
+      </dialog>, document.body)}
+    </div>
   );
 }

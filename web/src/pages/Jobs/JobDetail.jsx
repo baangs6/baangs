@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { jobsApi, updatesApi, billingApi, customersApi, staffApi, lookupsApi } from '../../api';
-import { formatDate } from '../../utils/dateFormat';
+import { formatDate, todayInIndia } from '../../utils/dateFormat';
 import { createInvoicePdf } from '../../utils/invoicePdf';
-import { calculateBillingProfit } from '../../utils/billingMath';
+import { calculateBillingProfit, paymentStatus } from '../../utils/billingMath';
+import { useAuth } from '../../context/useAuth';
 import AmcPanel from '../../components/AmcPanel';
 import JobItemsEditor from '../../components/JobItemsEditor';
 import { MdArrowBack, MdEdit, MdAttachMoney, MdVerified, MdClose, MdExpandMore, MdPerson, MdLocationOn, MdEngineering, MdSchedule, MdStar } from 'react-icons/md';
@@ -160,8 +161,10 @@ const EMPTY_VERIFY_FORM = {
 };
 
 export default function JobDetail() {
+  const { user } = useAuth();
   const { jobId } = useParams();
   const navigate = useNavigate();
+  const { state: navigationState } = useLocation();
 
   const [job, setJob] = useState(null);
   const [updates, setUpdates] = useState([]);
@@ -169,6 +172,8 @@ export default function JobDetail() {
   const [customerHistory, setCustomerHistory] = useState([]);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [showBillingModal, setShowBillingModal] = useState(false);
+  const [paymentBusy, setPaymentBusy] = useState(false);
+  const [paymentMessage, setPaymentMessage] = useState(null);
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [verifyTarget, setVerifyTarget] = useState(null);
@@ -181,18 +186,10 @@ export default function JobDetail() {
     status: 'in_progress',
     visit_notes: '',
     issues_faced: '',
-    expense: 0,
-    collected_amount: 0,
-    invoice_amount: 0,
   });
   const [billingForm, setBillingForm] = useState({
-    invoice_amount: 0,
     service_amount: 0,
     expense: 0,
-    material_amount: 0,
-    collected_amount: 0,
-    payment_mode: 'cash',
-    payment_id: '',
   });
   const [verifyForm, setVerifyForm] = useState(EMPTY_VERIFY_FORM);
   const [saving, setSaving] = useState(false);
@@ -288,9 +285,6 @@ export default function JobDetail() {
       status: latestUpdate?.status || jobRes.data.status || 'pending',
       visit_notes: latestUpdate?.visit_notes || '',
       issues_faced: '',
-      expense: Number(latestUpdate?.expense || 0),
-      collected_amount: Number(latestUpdate?.collected_amount || 0),
-      invoice_amount: Number(latestUpdate?.service_bill || 0),
     });
 
     try {
@@ -324,24 +318,45 @@ export default function JobDetail() {
   const submitBilling = async () => {
     setSaving(true);
     try {
-      const materialAmount = (job.inventory_used || []).reduce(
-        (sum, item) => sum + Number(item.quantity_used || 0) * Number(item.unit_selling_price || 0),
-        0
-      );
-      const invoiceAmount = materialAmount + Number(billingForm.service_amount || 0);
-      const res = await billingApi.create({
+      const payload = {
         job_id: jobId,
-        ...billingForm,
-        material_amount: materialAmount,
-        invoice_amount: invoiceAmount,
-      });
+        service_amount: Number(billingForm.service_amount || 0),
+        expense: Number(billingForm.expense || 0),
+        material_amount: billing ? billMaterials : 0,
+        invoice_amount: billing ? billSubtotal : 0,
+      };
+      const res = billing ? await billingApi.update(billing.billing_id, payload) : await billingApi.create(payload);
       setBilling(res.data);
-      setJob((current) => ({ ...current, status: 'complete' }));
       setShowBillingModal(false);
     } catch (error) {
       alert(error.response?.data?.detail || 'Failed to create billing');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const recordJobPayment = async (event) => {
+    event.preventDefault();
+    if (!billing || paymentBusy) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    setPaymentBusy(true);
+    setPaymentMessage(null);
+    try {
+      const { data } = await billingApi.recordPayment(billing.billing_id, {
+        amount: Number(fields.get('amount')),
+        payment_mode: fields.get('mode'),
+        payment_id: fields.get('reference')?.trim() || null,
+        payment_received_date: fields.get('receivedDate'),
+      });
+      setBilling(data);
+      form.reset();
+      setPaymentMessage({ text: 'Payment recorded.' });
+    } catch (error) {
+      const detail = error.response?.data?.detail;
+      setPaymentMessage({ error: true, text: typeof detail === 'string' ? detail : 'Unable to confirm payment. Refresh the job and check the collected amount before retrying.' });
+    } finally {
+      setPaymentBusy(false);
     }
   };
 
@@ -477,10 +492,15 @@ export default function JobDetail() {
     items: total.items + (update.inventory_used?.length || 0) + (update.manual_inventory_items?.length || 0),
   }), { visits: 0, expense: 0, collected: 0, items: 0 });
   const billingProfit = calculateBillingProfit(billing || {});
+  const billBalance = Math.max(0, Math.round((Number(billing?.invoice_amount || 0) - Number(billing?.collected_amount || 0)) * 100) / 100);
+  const billItems = job.inventory_used || [];
+  const billMaterials = billItems.reduce((sum, item) => sum + Number(item.quantity_used || 0) * Number(item.unit_selling_price || 0), 0);
+  const billSubtotal = billMaterials + Number(billingForm.service_amount || 0);
+  const billMoney = (value) => `Rs ${Number(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   return (
     <div className="animate-fade job-detail-page">
-      <button className="btn btn-secondary btn-sm" onClick={() => navigate('/jobs')} style={{ marginBottom: 16 }}>
+      <button className="btn btn-secondary btn-sm" onClick={() => navigate({ pathname: '/jobs', search: navigationState?.jobsSearch || '' }, { replace: true })} style={{ marginBottom: 16 }}>
         <MdArrowBack /> Back to Jobs
       </button>
 
@@ -517,14 +537,13 @@ export default function JobDetail() {
           <button className="btn btn-secondary" onClick={() => setShowUpdateModal(true)}>
             <MdEdit /> Update Status
           </button>
-          {!billing && (
+          {user?.role === 'admin' && (billing || job.status === 'complete') && (
             <button className="btn btn-success" onClick={() => {
               const totalExpense = updates.reduce((acc, u) => acc + (u.expense || 0), 0);
-              const totalCollected = updates.reduce((acc, u) => acc + (u.collected_amount || 0), 0);
-              setBillingForm(prev => ({ ...prev, expense: totalExpense, collected_amount: totalCollected }));
+              setBillingForm(prev => ({ ...prev, expense: billing?.expense ?? totalExpense, service_amount: Number(billing?.service_amount || 0) + Number(billing?.amc_service_waiver || 0) }));
               setShowBillingModal(true);
             }}>
-              <MdAttachMoney /> {job.status === 'complete' ? 'Create Billing Record' : 'Mark Complete and Bill'}
+              <MdAttachMoney /> {billing ? 'View / Edit Bill' : 'Create Bill'}
             </button>
           )}
         </div>
@@ -592,8 +611,20 @@ export default function JobDetail() {
           </div>
           <div style={{ marginTop: 8, fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
             {!!billing.amc_benefits && <p>AMC service waived: Rs {billing.amc_service_waiver || 0} | Replacement discount: Rs {billing.amc_product_discount || 0}</p>}
+            <strong>{paymentStatus(billing)}</strong> | Due: {billMoney(billBalance)} | {billing.report_sent_at ? 'Bill Sent' : 'Not Marked Sent'}<br />
             Payment: {billing.payment_mode} {billing.payment_id ? `| ${billing.payment_id}` : ''} | Collected: Rs {billing.collected_amount || 0}
+            {billing.payment_received_date && <> | Last recorded receipt date: {formatDate(billing.payment_received_date)}</>}
           </div>
+          {user?.role === 'admin' && billBalance > 0 && (
+            <form className="job-invoice-payment" aria-label="Record payment" key={billing.billing_id} onSubmit={recordJobPayment}>
+              <label>Payment received (Rs)<input className="form-input" name="amount" type="number" min="0.01" max={billBalance} step="0.01" required /></label>
+              <label>Payment received date<input className="form-input" name="receivedDate" type="date" defaultValue={todayInIndia()} max={todayInIndia()} required /></label>
+              <label>Payment mode<select className="form-select" name="mode">{['cash', 'upi', 'bank_transfer', 'cheque', 'card', 'other'].map(mode => <option key={mode} value={mode}>{mode.replace('_', ' ')}</option>)}</select></label>
+              <label>Reference (optional)<input className="form-input" name="reference" maxLength={200} /></label>
+              <button type="submit" className="btn btn-primary" disabled={paymentBusy}>{paymentBusy ? 'Recording...' : 'Record Payment'}</button>
+            </form>
+          )}
+          {paymentMessage && <p role={paymentMessage.error ? 'alert' : 'status'}>{paymentMessage.text}</p>}
           <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-secondary" onClick={downloadInvoice}><MdDownload /> Download PDF</button>
             <button type="button" className="btn btn-success" onClick={shareInvoiceWhatsApp}><FaWhatsapp /> Send on WhatsApp</button>
@@ -623,7 +654,7 @@ export default function JobDetail() {
             ['Time Spent', formatDuration(job.work_started_at, job.work_ended_at)],
             ['Items Changed', historyTotals.items],
             ['Collected', `Rs ${historyTotals.collected.toFixed(2)}`],
-            ['Bill', billing ? `Rs ${Number(billing.invoice_amount || 0).toFixed(2)}` : 'Not billed'],
+            ['Bill', paymentStatus(billing)],
           ].map(([label, value]) => (
             <div key={label} className="detail-item" style={{ padding: 10, background: 'var(--color-surface-2)', borderRadius: 8 }}>
               <span className="detail-label">{label}</span>
@@ -718,7 +749,7 @@ export default function JobDetail() {
               {customerHistory.map((entry) => (
                 <div key={entry.job_id} style={{ border: '1px solid var(--color-border)', borderRadius: 8, padding: 14, background: 'var(--color-surface-2)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
-                    <button type="button" className="link-button" onClick={() => navigate(`/jobs/${entry.job_id}`)} style={{ fontWeight: 700 }}>{entry.job_id}</button>
+                    <button type="button" className="link-button" onClick={() => navigate(`/jobs/${entry.job_id}`, { state: navigationState })} style={{ fontWeight: 700 }}>{entry.job_id}</button>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                       <span className={`badge badge-${entry.status}`}>{STATUS_LABELS[entry.status] || entry.status}</span>
                       <span style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>{formatDateTime(entry.date)}</span>
@@ -786,18 +817,6 @@ export default function JobDetail() {
                   <label className="form-label">Doubts / Issues Faced</label>
                   <textarea className="form-textarea" rows={4} placeholder="Record pending doubts, blockers, or site issues" value={updateForm.issues_faced} onChange={(event) => setUpdateForm((prev) => ({ ...prev, issues_faced: event.target.value }))} />
                 </div>
-                <div className="form-group">
-                  <label className="form-label">Invoice Amount (Rs)</label>
-                  <input className="form-input" type="number" value={updateForm.invoice_amount} onChange={(event) => setUpdateForm((prev) => ({ ...prev, invoice_amount: Number(event.target.value) || 0 }))} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Amount Collected (Rs)</label>
-                  <input className="form-input" type="number" value={updateForm.collected_amount} onChange={(event) => setUpdateForm((prev) => ({ ...prev, collected_amount: Number(event.target.value) || 0 }))} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Expense (Rs)</label>
-                  <input className="form-input" type="number" value={updateForm.expense} onChange={(event) => setUpdateForm((prev) => ({ ...prev, expense: Number(event.target.value) || 0 }))} />
-                </div>
               </div>
             </div>
             <div className="modal-footer">
@@ -812,53 +831,76 @@ export default function JobDetail() {
 
       {showBillingModal && (
         <div className="modal-overlay" onClick={() => setShowBillingModal(false)}>
-          <div className="modal" onClick={(event) => event.stopPropagation()}>
+          <form className="modal job-invoice-editor" role="dialog" aria-modal="true" aria-labelledby="job-bill-title" onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); if (!saving) submitBilling(); }}>
             <div className="modal-header">
-              <h3 className="modal-title">Create Billing Record</h3>
-              <button className="btn-icon" onClick={() => setShowBillingModal(false)}>x</button>
+              <h3 className="modal-title" id="job-bill-title">{billing ? 'Edit Invoice' : 'Create Invoice'}</h3>
+              <button type="button" className="btn-icon" aria-label="Close bill editor" onClick={() => setShowBillingModal(false)}>x</button>
             </div>
             <div className="modal-body">
-              <div className="form-grid">
-                {[
-                  ['Service Cost (Rs)', 'service_amount'],
-                  ['Expense (Rs)', 'expense'],
-                  ['Collected Amount (Rs)', 'collected_amount'],
-                ].map(([label, key]) => (
-                  <div className="form-group" key={key}>
-                    <label className="form-label">{label}</label>
-                    <input className="form-input" type="number" value={billingForm[key]} onChange={(event) => setBillingForm((prev) => ({ ...prev, [key]: Number(event.target.value) || 0 }))} />
+              <section className="job-invoice-step">
+                <small>STEP 01</small>
+                <h4>Customer &amp; invoice details</h4>
+                <div className="detail-grid">
+                  <div className="detail-item"><span className="detail-label">Bill To</span><strong>{job.customer_name}</strong><span>{job.phone_number}</span><span>{job.location}</span></div>
+                  <div className="detail-item"><span className="detail-label">Job Reference</span><strong>{jobId}</strong><span>{job.work_type}</span></div>
+                  <div className="detail-item"><span className="detail-label">Invoice Reference</span><strong>{billing?.billing_id || 'Assigned on save'}</strong>{billing && <span>{formatDate(billing.complete_date)}</span>}</div>
+                </div>
+              </section>
+              <section className="job-invoice-step">
+                <small>STEP 02</small>
+                <h4>Invoice items <span className="job-invoice-count">{billItems.length}</span></h4>
+                <JobItemsEditor job={job} onSaved={load} invoice />
+                <div className="table-wrapper">
+                <table className="table" aria-label="Invoice line items">
+                  <thead><tr><th>Item / Service</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead>
+                  <tbody>
+                    {billItems.map((item, index) => (
+                      <tr key={`${item.barcode || item.item_name}-${index}`}>
+                        <td>{item.item_name || item.barcode}{item.model_number && <><br /><small>{item.model_number}</small></>}</td>
+                        <td>{item.quantity_used}</td>
+                        <td>{billMoney(item.unit_selling_price || 0)}</td>
+                        <td>{billMoney(Number(item.quantity_used || 0) * Number(item.unit_selling_price || 0))}</td>
+                      </tr>
+                    ))}
+                    {!billItems.length && <tr><td colSpan={4}>No products recorded for this job.</td></tr>}
+                  </tbody>
+                </table>
+                </div>
+              </section>
+              <div className="job-invoice-review">
+                <section className="job-invoice-step">
+                  <small>STEP 03</small>
+                  <h4>Charges &amp; internal expense</h4>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="job-bill-service">Service / other charges (Rs)</label>
+                    <input id="job-bill-service" className="form-input" type="number" min="0" step="0.01" value={billingForm.service_amount} onChange={(event) => setBillingForm((prev) => ({ ...prev, service_amount: event.target.value }))} />
                   </div>
-                ))}
-                <div className="form-group form-full">
-                  <label className="form-label">Products Used</label>
-                  {(job.inventory_used || []).length === 0 ? (
-                    <div style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>No products used - invoice will contain service cost only.</div>
-                  ) : (job.inventory_used || []).map((item, index) => (
-                    <div key={`${item.barcode || item.item_name}-${index}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: '0.85rem', padding: '5px 0' }}>
-                      <span>{item.quantity_used} x {item.item_name || item.barcode}{item.model_number ? ` (${item.model_number})` : ''}</span>
-                      <strong>Rs {(Number(item.quantity_used || 0) * Number(item.unit_selling_price || 0)).toFixed(2)}</strong>
-                    </div>
-                  ))}
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Payment Mode</label>
-                  <select className="form-select" value={billingForm.payment_mode} onChange={(event) => setBillingForm((prev) => ({ ...prev, payment_mode: event.target.value }))}>
-                    {['cash', 'upi', 'bank_transfer', 'cheque', 'card', 'other'].map((mode) => <option key={mode} value={mode}>{mode}</option>)}
-                  </select>
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Payment ID / Reference</label>
-                  <input className="form-input" value={billingForm.payment_id} onChange={(event) => setBillingForm((prev) => ({ ...prev, payment_id: event.target.value }))} />
-                </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="job-bill-expense">Internal expense (Rs, not on customer bill)</label>
+                    <input id="job-bill-expense" className="form-input" type="number" min="0" step="0.01" value={billingForm.expense} onChange={(event) => setBillingForm((prev) => ({ ...prev, expense: event.target.value }))} />
+                  </div>
+                </section>
+                <section className="job-invoice-step job-invoice-summary" aria-labelledby="job-invoice-summary-title">
+                  <h4 id="job-invoice-summary-title">Invoice summary</h4>
+                  <dl>
+                    <div><dt>Products subtotal</dt><dd>{billMoney(billMaterials)}</dd></div>
+                    <div><dt>Service / other charges</dt><dd>{billMoney(billingForm.service_amount || 0)}</dd></div>
+                    <div><dt>Total before AMC</dt><dd>{billMoney(billSubtotal)}</dd></div>
+                    {billing && <div><dt>Saved invoice total</dt><dd>{billMoney(billing.invoice_amount)}</dd></div>}
+                    {billing && <div><dt>Amount collected</dt><dd>{billMoney(billing.collected_amount || 0)}</dd></div>}
+                    {billing && <div><dt>Saved balance due</dt><dd>{billMoney(billBalance)}</dd></div>}
+                    <div><dt>Payment status</dt><dd>{paymentStatus(billing)}</dd></div>
+                  </dl>
+                </section>
               </div>
             </div>
             <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setShowBillingModal(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={submitBilling} disabled={saving}>
-                {saving ? 'Saving...' : 'Complete and Bill'}
+              <button type="button" className="btn btn-secondary" onClick={() => setShowBillingModal(false)}>Cancel</button>
+              <button type="submit" className="btn btn-primary" disabled={saving}>
+                {saving ? 'Saving...' : billing ? 'Save changes' : 'Save invoice'}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
 

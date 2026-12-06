@@ -24,6 +24,8 @@ class BillingCreate(BaseModel):
 
 
 class BillingResponse(BaseModel):
+    payment_received_date: Optional[str] = None
+    report_sent_at: Optional[str] = None
     amc_service_waiver: float = 0
     amc_product_discount: float = 0
     amc_benefits: Optional[dict] = None

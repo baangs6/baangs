@@ -138,6 +138,7 @@ export const updatesApi = {
 
 // Billing
 export const billingApi = {
+  recordPayment: (id, data) => api.post(`/billing/${encodeURIComponent(id)}/payments`, data),
   markSent: id => api.post(`/billing/${encodeURIComponent(id)}/mark-sent`),
   list: (params) => api.get('/billing/', { params }),
   get: (id) => api.get(`/billing/${id}`),
