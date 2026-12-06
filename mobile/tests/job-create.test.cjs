@@ -11,14 +11,8 @@ test('customer search queries the API rather than only the first page', () => {
   assert.doesNotMatch(source, /\$\{form.customer_name\} \$\{form.phone_number\}/);
 });
 
-test('literal customer search safely escapes regex characters', () => {
-  const expression = source.match(/const search = (query\.replace\([^\n]+);/)[1];
-  const escape = new Function('query', `return ${expression}`);
-  for (const query of ['A (Home)', '+9198', 'A.B', '[Shop]', 'a\\b']) {
-    const result = new RegExp(escape(query), 'i');
-    assert.ok(result.test(query));
-  }
-  assert.equal(new RegExp(escape('A.B')).test('AXB'), false);
+test('customer search sends plain text for server-side escaping', () => {
+  assert.match(source, /const search = query;/);
 });
 
 test('selection fills customer details and clears stale site values', () => {

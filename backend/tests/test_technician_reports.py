@@ -51,7 +51,7 @@ def test_report_endpoint_is_admin_only_and_uses_monday_week(monkeypatch):
     from app.auth.utils import get_current_user
     from types import SimpleNamespace
     class Collection:
-        def find(self, query): return self
+        def find(self, query, projection=None): return self
         async def to_list(self, limit): return []
     monkeypatch.setattr(routes, 'get_db', lambda: SimpleNamespace(jobs=Collection(), billing=Collection(), staff=Collection(), daily_updates=Collection()))
     app = FastAPI()

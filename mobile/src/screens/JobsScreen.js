@@ -73,7 +73,7 @@ export default function JobsScreen({ navigation, route }) {
     }
   };
 
-  useLiveRefresh(fetchJobs, `${user?.user_id}:${assignedStaffId || ''}`);
+  useLiveRefresh(fetchJobs, `${user?.user_id}:${assignedStaffId || ''}`, 0);
 
   useEffect(() => {
     let mounted = true;

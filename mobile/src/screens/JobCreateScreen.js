@@ -68,7 +68,7 @@ export default function JobCreateScreen({ navigation }) {
     setCustomerError('');
     const timer = setTimeout(async () => {
       try {
-        const search = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const search = query;
         const { data } = await customersApi.list({ search, limit: 20 });
         if (active) setCustomers(Array.isArray(data) ? data : []);
       } catch {

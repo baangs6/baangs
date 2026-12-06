@@ -93,6 +93,7 @@ export default function JobDetailScreen({ route }) {
   const [invoiceBusy, setInvoiceBusy] = useState(false);
 
   const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [bill, setBill] = useState(undefined);
   const [showBillingModal, setShowBillingModal] = useState(false);
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
@@ -115,19 +116,13 @@ export default function JobDetailScreen({ route }) {
     issues_faced: '',
     learning_notes: '',
     learning_category: 'CCTV',
-    expense: '0',
-    service_charge: '0',
     inventory_used: [],
     manual_inventory_items: [],
   });
 
   const [billingForm, setBillingForm] = useState({
-    invoice_amount: '0',
+    service_amount: '0',
     expense: '0',
-    material_amount: '0',
-    collected_amount: '0',
-    payment_mode: 'cash',
-    payment_id: '',
   });
 
   const isAdmin = user?.role === 'admin';
@@ -138,6 +133,9 @@ export default function JobDetailScreen({ route }) {
       const jobRes = await jobsApi.get(jobId);
       if (!isCurrent()) return;
       setJob(jobRes.data);
+      if (isAdmin) await billingApi.list({ job_id: jobId }).then(({ data }) => {
+        if (isCurrent()) setBill(data.find(row => row.job_id === jobId) || null);
+      }).catch(() => {});
       setLoadError('');
       try {
         const updatesRes = await updatesApi.getJobUpdates(jobId);
@@ -184,8 +182,6 @@ export default function JobDetailScreen({ route }) {
       issues_faced: '',
       learning_notes: '',
       learning_category: 'CCTV',
-      expense: '0',
-      service_charge: '0',
       inventory_used: [],
       manual_inventory_items: [],
     });
@@ -255,8 +251,6 @@ export default function JobDetailScreen({ route }) {
         issues_faced: updateForm.issues_faced,
         learning_notes: updateForm.learning_notes,
         learning_category: updateForm.learning_notes ? updateForm.learning_category : null,
-        expense: parseFloat(updateForm.expense) || 0,
-        service_charge: parseFloat(updateForm.service_charge) || 0,
         inventory_used: updateForm.inventory_used.map((item) => ({
           barcode: item.barcode,
           serial_number: item.serial_number || null,
@@ -290,16 +284,14 @@ export default function JobDetailScreen({ route }) {
   const submitBilling = async () => {
     setSaving(true);
     try {
-      await billingApi.create({
+      const { data } = await billingApi.create({
         job_id: jobId,
-        invoice_amount: parseFloat(billingForm.invoice_amount) || 0,
-        expense: parseFloat(billingForm.expense) || 0,
-        material_amount: parseFloat(billingForm.material_amount) || 0,
-        collected_amount: parseFloat(billingForm.collected_amount) || 0,
-        payment_mode: billingForm.payment_mode,
-        payment_id: billingForm.payment_id,
+        invoice_amount: 0,
+        service_amount: Number(billingForm.service_amount || 0),
+        expense: Number(billingForm.expense || 0),
       });
       await load();
+      setBill(data);
       setShowBillingModal(false);
       Alert.alert('Success', 'Billing completed');
     } catch (error) {
@@ -650,17 +642,19 @@ export default function JobDetailScreen({ route }) {
             </TouchableOpacity>
           )}
 
-          {isAdmin && (
-            <TouchableOpacity
-              style={[styles.updateBtn, { backgroundColor: colors.success, borderColor: colors.success }]}
-              onPress={() => setShowBillingModal(true)}
-            >
-              <Text style={[styles.updateBtnText, { color: '#fff' }]}>Complete and Bill</Text>
-            </TouchableOpacity>
-          )}
+
         </View>
       )}
 
+      {isAdmin && job.status === 'complete' && bill === null && <TouchableOpacity style={styles.updateBtn} onPress={() => setShowBillingModal(true)}>
+        <Text style={styles.updateBtnText}>Create Bill</Text>
+      </TouchableOpacity>}
+      {isAdmin && job.status === 'complete' && bill === null && <Text style={styles.updateMeta}>Not Billed</Text>}
+      {isAdmin && bill && <View style={styles.card}>
+        <Text style={styles.sectionTitle}>{Number(bill.invoice_amount) <= 0 ? (Number(bill.collected_amount) > 0 ? 'Unbilled Collection' : 'No Payment Due') : Number(bill.collected_amount) >= Number(bill.invoice_amount) ? 'Fully Paid' : Number(bill.collected_amount) > 0 ? 'Partially Paid' : 'Unpaid'}</Text>
+        <Text style={styles.updateNotes}>Billed: Rs {bill.invoice_amount} | Received: Rs {bill.collected_amount || 0} | Due: Rs {Math.max(0, Number(bill.invoice_amount) - Number(bill.collected_amount || 0)).toFixed(2)}</Text>
+        <Text style={styles.updateMeta}>{bill.report_sent_at ? 'Bill Sent' : 'Not Marked Sent'}</Text>
+      </View>}
       {job.status === 'complete' && <View style={styles.card}>
         <Text style={styles.sectionTitle}>Customer Feedback</Text>
         {job.customer_rating != null ? <>
@@ -874,29 +868,6 @@ export default function JobDetailScreen({ route }) {
                 placeholder="New method, product knowledge, diagnosis, or customer handling learned"
                 placeholderTextColor={colors.textMuted}
                 multiline
-              />
-            </View>
-
-            <Text style={styles.label}>Expense (Rs)</Text>
-            <TextInput
-              style={styles.input}
-              value={updateForm.expense}
-              onChangeText={(text) => setUpdateForm((prev) => ({ ...prev, expense: text }))}
-              keyboardType="numeric"
-              placeholder="0"
-              placeholderTextColor={colors.textMuted}
-            />
-
-            <View style={styles.subCard}>
-              <Text style={styles.sectionTitle}>Service Charge</Text>
-              <Text style={styles.label}>Service Charge (Rs)</Text>
-              <TextInput
-                style={styles.input}
-                value={updateForm.service_charge}
-                onChangeText={(text) => setUpdateForm((prev) => ({ ...prev, service_charge: text }))}
-                keyboardType="numeric"
-                placeholder="0"
-                placeholderTextColor={colors.textMuted}
               />
             </View>
 
@@ -1148,12 +1119,11 @@ export default function JobDetailScreen({ route }) {
               contentContainerStyle={styles.modalContent}
               keyboardShouldPersistTaps="handled"
             >
-            <Text style={styles.modalTitle}>Create Billing</Text>
+            <Text style={styles.modalTitle}>Create Bill</Text>
+            {(job.inventory_used || []).map((item, index) => <Text key={item._id || index} style={styles.updateNotes}>{item.quantity_used} x {item.item_name || item.barcode} | Rs {Number(item.unit_selling_price || 0).toFixed(2)} each</Text>)}
             {[
-              ['Invoice Amount (Rs)', 'invoice_amount'],
-              ['Expense (Rs)', 'expense'],
-              ['Material Amount (Rs)', 'material_amount'],
-              ['Collected Amount (Rs)', 'collected_amount'],
+              ['Other charges (Rs)', 'service_amount'],
+              ['Internal expense (Rs)', 'expense'],
             ].map(([label, field]) => (
               <React.Fragment key={field}>
                 <Text style={styles.label}>{label}</Text>
@@ -1166,43 +1136,9 @@ export default function JobDetailScreen({ route }) {
                 />
               </React.Fragment>
             ))}
-            <Text style={styles.label}>Payment Mode</Text>
-            <View style={styles.statusPicker}>
-              {['cash', 'upi', 'bank_transfer', 'cheque', 'card'].map((mode) => (
-                <TouchableOpacity
-                  key={mode}
-                  style={[
-                    styles.statusOpt,
-                    billingForm.payment_mode === mode && {
-                      backgroundColor: colors.accentDim,
-                      borderColor: colors.accent,
-                    },
-                  ]}
-                  onPress={() => setBillingForm((prev) => ({ ...prev, payment_mode: mode }))}
-                >
-                  <Text
-                    style={[
-                      styles.statusOptText,
-                      billingForm.payment_mode === mode && { color: colors.accent },
-                    ]}
-                  >
-                    {mode}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <Text style={styles.label}>Payment Reference</Text>
-            <TextInput
-              style={styles.input}
-              value={billingForm.payment_id}
-              onChangeText={(text) => setBillingForm((prev) => ({ ...prev, payment_id: text }))}
-              placeholder="UPI ref / cheque / txn id"
-              placeholderTextColor={colors.textMuted}
-            />
-
             <View style={styles.modalBtns}>
               <TouchableOpacity style={[styles.saveBtn, styles.saveBtnStacked, { backgroundColor: colors.success }]} onPress={submitBilling} disabled={saving}>
-                {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>Complete</Text>}
+                {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText} >Save Bill</Text>}
               </TouchableOpacity>
               <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowBillingModal(false)}>
                 <Text style={styles.cancelBtnText}>Cancel</Text>

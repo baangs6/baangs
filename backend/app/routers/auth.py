@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends, Request
+import logging
 from ..models.user import LoginRequest, TokenResponse, SetupRequest
 from ..auth.utils import hash_password, verify_password, create_access_token, get_current_user
 from ..database import get_db
@@ -156,12 +157,20 @@ async def first_time_setup(data: SetupRequest, request: Request):
 async def login(data: LoginRequest, request: Request):
     db = get_db()
     await enforce_rate_limit(db, request, "login", 60, 900)
-    await enforce_rate_limit(db, request, "login-user", 10, 900, data.username.lower())
+    if not 1 <= len(data.username) <= 50 or not 1 <= len(data.password.encode("utf-8")) <= 72:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    await enforce_rate_limit(db, request, "login-user", 5, 900, data.username.lower(), per_ip=False)
     user = await db.users.find_one({"username": data.username})
     if not user or not verify_password(data.password, user["password_hash"]):
+        logging.getLogger(__name__).warning("Authentication failed")
         raise HTTPException(status_code=401, detail="Invalid username or password")
     if user.get("status") != "active":
         raise HTTPException(status_code=403, detail="Account is inactive")
+    if user["password_hash"].startswith(("$2a$", "$2b$", "$2y$")):
+        await db.users.update_one(
+            {"user_id": user["user_id"], "password_hash": user["password_hash"]},
+            {"$set": {"password_hash": hash_password(data.password)}},
+        )
 
     await _auto_check_in(db, user)
     token = create_access_token({"sub": user["user_id"], "token_use": "access", "token_version": user.get("token_version", 0)})

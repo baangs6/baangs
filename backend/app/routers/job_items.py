@@ -10,8 +10,8 @@ from pymongo.errors import OperationFailure
 from ..auth.utils import require_admin_or_manager
 from ..database import get_db, get_db_mode
 from ..utils.amc import price_bill
-from ..utils.id_generator import generate_usage_id, generate_transaction_id, generate_billing_id
-from ..utils.timezone import now_ist_str, today_ist_str
+from ..utils.id_generator import generate_usage_id, generate_transaction_id
+from ..utils.timezone import now_ist_str
 from .billing import calc_profit
 from .updates import _normalize_manual_items
 
@@ -162,12 +162,8 @@ async def edit_items(job_id: str, data: JobItemsEdit, user=Depends(require_admin
             }}, session=session)
 
         bill = await db.billing.find_one({"job_id": job_id}, session=session)
-        previous_bill = dict(bill) if bill else None
-        if bill or rows:
-            bill = bill or {"billing_id": generate_billing_id(), "job_id": job_id,
-                "customer_name": job.get("customer_name"), "work_type": job.get("work_type"),
-                "complete_date": today_ist_str(), "expense": 0, "collected_amount": 0,
-                "payment_mode": "cash", "payment_id": "", "service_amount": 0}
+        if bill:
+            previous_bill = dict(bill)
             service = bill.get("service_gross_amount", bill.get("service_amount"))
             if service is None:
                 service = max(0, float(bill.get("invoice_amount", 0)) - float(bill.get("material_amount", 0)))

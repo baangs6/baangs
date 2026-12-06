@@ -24,7 +24,7 @@ export default function useLiveRefresh(loader, key = '', intervalMs = 30000) {
       }
     };
     refresh();
-    const timer = setInterval(refresh, intervalMs);
+    const timer = intervalMs > 0 ? setInterval(refresh, intervalMs) : undefined;
     const appState = AppState.addEventListener('change', state => { if (state === 'active') refresh(); });
     const unsubscribe = subscribe('dataChanged', refresh);
     return () => { disposed = true; clearInterval(timer); appState.remove(); unsubscribe(); };

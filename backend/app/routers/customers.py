@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Depends, Query
 from typing import List, Optional
+import re
 from ..models.customer import CustomerCreate, CustomerUpdate, CustomerResponse
 from ..auth.utils import require_admin, require_admin_or_manager, require_any
 from ..database import get_db
@@ -30,14 +31,15 @@ def _format_customer(c: dict) -> dict:
 
 @router.get("/", response_model=List[CustomerResponse])
 async def list_customers(
-    search: Optional[str] = Query(None),
-    skip: int = 0,
-    limit: int = 50,
+    search: Optional[str] = Query(None, max_length=200),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=1000),
     _=Depends(require_admin_or_manager)
 ):
     db = get_db()
     query = {}
     if search:
+        search = re.escape(search)
         query = {"$or": [
             {"customer_name": {"$regex": search, "$options": "i"}},
             {"nickname": {"$regex": search, "$options": "i"}},

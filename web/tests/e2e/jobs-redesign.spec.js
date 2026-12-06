@@ -62,6 +62,17 @@ test('filters retain dashboard dates, export visible jobs, and reset', async ({ 
   expect(requests.at(-1).has('date_from')).toBe(false);
 });
 
+test('returning from a job keeps the list filters', async ({ page }) => {
+  await setup(page);
+  await page.getByLabel('Status', { exact: true }).selectOption('in_progress');
+  await page.getByRole('textbox', { name: 'Search jobs and customers' }).fill('Test Customer');
+  await page.getByRole('link', { name: 'Open JOB-TEST-001' }).click();
+  await expect(page).toHaveURL(/\/jobs\/JOB-TEST-001$/);
+  await page.goBack();
+  await expect(page.getByLabel('Status', { exact: true })).toHaveValue('in_progress');
+  await expect(page.getByRole('textbox', { name: 'Search jobs and customers' })).toHaveValue('Test Customer');
+});
+
 test('customer request actions keep confirmation flows', async ({ page }) => {
   await setup(page);
   await page.getByRole('button', { name: /Customer Requests/ }).click();

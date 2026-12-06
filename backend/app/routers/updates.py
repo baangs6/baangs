@@ -101,11 +101,10 @@ async def _persist_job_update(db, session, data, job, staff_id, staff_name, upda
 
     service_charge = float(data.service_charge or data.service_bill or data.invoice_amount or 0)
     should_update_billing = (
-        bool(inventory_records)
+        (bool(inventory_records) and bool(await db.billing.find_one({"job_id": data.job_id}, session=session)))
         or bool(data.expense and data.expense > 0)
         or bool(data.collected_amount and data.collected_amount > 0)
         or service_charge > 0
-        or (data.status == "complete" and bool(job.get("amc_id")))
     )
     if should_update_billing:
         from .billing import calc_profit

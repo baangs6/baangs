@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Home from './pages/Home';
 import { AuthProvider } from './context/AuthContext';
@@ -8,26 +9,27 @@ import './index.css';
 import Login from './pages/Login';
 import Setup from './pages/Setup';
 import Layout from './components/Layout/Layout';
-import Dashboard from './pages/Dashboard';
-import JobList from './pages/Jobs/JobList';
-import JobDetail from './pages/Jobs/JobDetail';
-import JobCreate from './pages/Jobs/JobCreate';
-import CustomerList from './pages/Customers/CustomerList';
-import CustomerDetail from './pages/Customers/CustomerDetail';
-import AttendanceReport from './pages/Attendance/AttendanceReport';
-import BillingList from './pages/Billing/BillingList';
-import Quotations from './pages/Quotations/Quotations';
-import UserManagement from './pages/Users/UserManagement';
-import LookupManager from './pages/Settings/LookupManager';
-import StaffList from './pages/Staff/StaffList';
-import StaffFormPage from './pages/Staff/StaffFormPage';
-import LearningLog from './pages/Staff/LearningLog';
-import InventoryDashboard from './pages/Inventory/InventoryDashboard';
-import Reports from './pages/Reports/Reports';
-import Tasks from './pages/Tasks/Tasks';
 import PublicComplaintPage from './pages/PublicComplaintPage';
 import PublicTrackPage from './pages/PublicTrackPage';
 import CustomerFeedback from './pages/CustomerFeedback';
+
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const JobList = lazy(() => import('./pages/Jobs/JobList'));
+const JobDetail = lazy(() => import('./pages/Jobs/JobDetail'));
+const JobCreate = lazy(() => import('./pages/Jobs/JobCreate'));
+const CustomerList = lazy(() => import('./pages/Customers/CustomerList'));
+const CustomerDetail = lazy(() => import('./pages/Customers/CustomerDetail'));
+const AttendanceReport = lazy(() => import('./pages/Attendance/AttendanceReport'));
+const BillingList = lazy(() => import('./pages/Billing/BillingList'));
+const Quotations = lazy(() => import('./pages/Quotations/Quotations'));
+const UserManagement = lazy(() => import('./pages/Users/UserManagement'));
+const LookupManager = lazy(() => import('./pages/Settings/LookupManager'));
+const StaffList = lazy(() => import('./pages/Staff/StaffList'));
+const StaffFormPage = lazy(() => import('./pages/Staff/StaffFormPage'));
+const LearningLog = lazy(() => import('./pages/Staff/LearningLog'));
+const InventoryDashboard = lazy(() => import('./pages/Inventory/InventoryDashboard'));
+const Reports = lazy(() => import('./pages/Reports/Reports'));
+const Tasks = lazy(() => import('./pages/Tasks/Tasks'));
 
 function AppRoutes() {
   const { user, loading, isSetup } = useAuth();
@@ -97,7 +99,9 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <AppRoutes />
+        <Suspense fallback={<div className="loading-center" role="status">Loading...</div>}>
+          <AppRoutes />
+        </Suspense>
       </AuthProvider>
     </BrowserRouter>
   );

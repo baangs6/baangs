@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Camera, Download, Users, ClipboardList, CircleCheck, ArrowUpRight, ArrowRight, RotateCcw, ChevronLeft, ChevronRight } from 'lucide-react';
 import { jobsApi, lookupsApi, staffApi } from '../../api';
@@ -9,6 +9,7 @@ import AmcIndicator from '../../components/AmcIndicator';
 import './JobList.css';
 
 const STATUS_LABELS = { pending: 'Pending', in_progress: 'In Progress', complete: 'Complete', cancelled: 'Cancelled' };
+const FILTER_KEYS = ['search', 'status', 'priority', 'work_type', 'site_type', 'assigned_staff_id', 'date_from', 'date_to'];
 
 function isCustomerRequest(job) {
   return Boolean(job.is_public_submission) && job.request_status !== 'accepted';
@@ -28,7 +29,7 @@ function daysSinceCreated(job) {
 
 export default function JobList() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [jobs, setJobs] = useState([]);
   const [staff, setStaff] = useState([]);
   const [workTypes, setWorkTypes] = useState([]);
@@ -49,26 +50,18 @@ export default function JobList() {
     preferred_time: '',
   });
   const [rejectRemark, setRejectRemark] = useState('');
-  const [filters, setFilters] = useState({
-    search: '',
-    status: searchParams.get('status') || '',
-    priority: searchParams.get('priority') || '',
-    work_type: '',
-    site_type: '',
-    assigned_staff_id: '',
-    date_from: searchParams.get('date_from') || '',
-    date_to: searchParams.get('date_to') || '',
-  });
-
-  useEffect(() => {
-    setFilters(current => ({
-      ...current,
-      status: searchParams.get('status') || '',
-      priority: searchParams.get('priority') || '',
-      date_from: searchParams.get('date_from') || '',
-      date_to: searchParams.get('date_to') || '',
-    }));
-  }, [searchParams]);
+  const filters = useMemo(() => ({
+    ...Object.fromEntries(FILTER_KEYS.map(key => [key, searchParams.get(key) || ''])),
+    small_jobs_only: searchParams.get('small_jobs_only') === 'true',
+  }), [searchParams]);
+  const setFilters = values => {
+    const params = new URLSearchParams();
+    for (const key of [...FILTER_KEYS, 'small_jobs_only']) {
+      if (values[key]) params.set(key, values[key]);
+    }
+    setSearchParams(params, { replace: true });
+  };
+  const returnState = { jobsSearch: searchParams.toString() ? `?${searchParams}` : '' };
 
   const fetchJobs = useCallback(async () => {
     setPage(1);
@@ -363,10 +356,10 @@ export default function JobList() {
                   <span className="jobs-device-icon"><Camera size={20} aria-hidden="true" /></span>
                   <div className="jobs-customer-copy">
                     <div className="jobs-id-line">
-                      <Link className="jobs-id" to={`/jobs/${job.job_id}`}>{job.job_id}</Link>
+                      <Link className="jobs-id" state={returnState} to={`/jobs/${job.job_id}`}>{job.job_id}</Link>
                       <span className="jobs-work-type">{job.work_type || '-'}{job.is_small_job && ' | Small Job'}</span>
                     </div>
-                    <Link className="jobs-customer-name" to={`/jobs/${job.job_id}`}>{job.customer_name || 'Customer'}</Link>
+                    <Link className="jobs-customer-name" state={returnState} to={`/jobs/${job.job_id}`}>{job.customer_name || 'Customer'}</Link>
                     {job.customer_nickname && <span className="jobs-nickname">{job.customer_nickname}</span>}
                     <div className="jobs-contact">{job.phone_number || '-'}<span>{job.location || 'Location not provided'}</span></div>
                     <AmcIndicator coverage={job.amc_coverage} />
@@ -384,7 +377,7 @@ export default function JobList() {
                     <button className="btn btn-success btn-sm" onClick={event => openAccept(event, job)} disabled={actionSaving}><MdCheck /> Accept</button>
                     <button className="btn btn-secondary btn-sm" onClick={event => openReject(event, job)} disabled={actionSaving}><MdClose /> Reject</button>
                   </>}
-                  <Link className="btn btn-secondary btn-icon" to={`/jobs/${job.job_id}`} title="Open job" aria-label={`Open ${job.job_id}`}><ArrowUpRight size={17} /></Link>
+                  <Link className="btn btn-secondary btn-icon" state={returnState} to={`/jobs/${job.job_id}`} title="Open job" aria-label={`Open ${job.job_id}`}><ArrowUpRight size={17} /></Link>
                   <button className="btn btn-icon jobs-delete" title="Delete job" aria-label={`Delete ${job.job_id}`} onClick={event => openDelete(event, job)} disabled={actionSaving}><MdDelete /></button>
                 </div>
               </article>

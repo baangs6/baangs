@@ -40,11 +40,15 @@ async def upload_image_base64(base64_data: str, folder: str = "baangs") -> str:
 
 
 async def read_image_upload(file: UploadFile) -> bytes:
-    if not (file.content_type or "").startswith("image/"):
-        raise HTTPException(status_code=400, detail="Only image files are allowed")
+    signatures = {"image/jpeg": b"\xff\xd8\xff", "image/png": b"\x89PNG\r\n\x1a\n"}
+    signature = signatures.get(file.content_type)
+    if not signature or not (file.filename or "").lower().endswith((".jpg", ".jpeg", ".png")):
+        raise HTTPException(status_code=400, detail="Only JPG and PNG files are allowed")
     contents = await file.read(5 * 1024 * 1024 + 1)
     if len(contents) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Image must be 5 MB or smaller")
+    if not contents.startswith(signature):
+        raise HTTPException(status_code=400, detail="Image does not match its declared type")
     return contents
 
 

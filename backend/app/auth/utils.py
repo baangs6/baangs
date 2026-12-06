@@ -1,4 +1,6 @@
 import bcrypt
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError
 from datetime import datetime, timedelta
 from typing import Optional
 from jose import JWTError, jwt
@@ -8,13 +10,18 @@ from ..config import settings
 from ..database import get_db
 
 bearer_scheme = HTTPBearer()
+password_hasher = PasswordHasher()
 
 def hash_password(password: str) -> str:
-    salt = bcrypt.gensalt()
-    return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
+    return password_hasher.hash(password)
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return bcrypt.checkpw(plain.encode('utf-8'), hashed.encode('utf-8'))
+    try:
+        if hashed.startswith("$argon2id$"):
+            return password_hasher.verify(hashed, plain)
+        return bcrypt.checkpw(plain.encode('utf-8'), hashed.encode('utf-8'))
+    except (VerificationError, ValueError, TypeError):
+        return False
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:

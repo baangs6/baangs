@@ -38,10 +38,26 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+production = settings.ENVIRONMENT.lower() != "development"
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    if production:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        if request.url.path not in {"/docs", "/redoc", "/docs/oauth2-redirect"}:
+            response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+    return response
+
+
 # CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
+    allow_origins=[settings.FRONTEND_URL] if production else [
         settings.FRONTEND_URL,
         "https://baangs.site",
         "https://www.baangs.site",
@@ -58,7 +74,7 @@ app.add_middleware(
         "http://127.0.0.1:5175",
         "http://127.0.0.1:4174",
     ],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

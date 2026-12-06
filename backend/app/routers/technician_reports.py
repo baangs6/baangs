@@ -70,8 +70,12 @@ async def technician_report(period: str = Query('daily', pattern='^(daily|weekly
     end = start if period == 'daily' else start + timedelta(days=6)
     db = get_db()
     # No per-technician queries; all totals are grouped by primary assignment only.
-    jobs = await db.jobs.find({}).to_list(None)
-    bills = await db.billing.find({}).to_list(None)
-    staff = await db.staff.find({}).to_list(None)
-    updates = await db.daily_updates.find({'status': 'complete'}).to_list(None)
+    jobs = await db.jobs.find({}, dict.fromkeys(('job_id', 'assigned_staff_id', 'status', 'report_completed_at', 'work_ended_at'), 1)).to_list(None)
+    bills = await db.billing.find({}, dict.fromkeys(('job_id', 'invoice_amount', 'collected_amount', 'report_created_at', 'report_sent_at', 'report_history', 'undated_collected'), 1)).to_list(None)
+    staff = await db.staff.find({}, {'staff_id': 1, 'name': 1, 'full_name': 1}).to_list(None)
+    fallback_ids = [job['job_id'] for job in jobs if job.get('status') == 'complete' and not (day(job.get('report_completed_at')) or day(job.get('work_ended_at')))]
+    updates = await db.daily_updates.find(
+        {'job_id': {'$in': fallback_ids}, 'status': 'complete'},
+        {'job_id': 1, 'status': 1, 'work_event': 1, 'update_time': 1},
+    ).to_list(None) if fallback_ids else []
     return build_report(jobs, bills, staff, updates, start.isoformat(), end.isoformat())

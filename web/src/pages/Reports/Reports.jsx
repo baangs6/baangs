@@ -32,7 +32,18 @@ export default function Reports() {
   });
   const [techDeepDive, setTechDeepDive] = useState([]);
   const [billingRows, setBillingRows] = useState([]);
-  const [stockSummary, setStockSummary] = useState([]);
+  const [view, setView] = useState('technicians');
+  const [stockSummary, setStockSummary] = useState(null);
+  const [stockError, setStockError] = useState(false);
+
+  useEffect(() => {
+    if (view !== 'stock' || stockSummary !== null || stockError) return;
+    let ignore = false;
+    inventoryApi.stockSummary()
+      .then(({ data }) => { if (!ignore) setStockSummary(data || []); })
+      .catch(() => { if (!ignore) setStockError(true); });
+    return () => { ignore = true; };
+  }, [view, stockSummary, stockError]);
   const [qualityReport, setQualityReport] = useState({ summary: {}, technicians: [] });
   const [selectedTechMetric, setSelectedTechMetric] = useState('service');
 
@@ -53,14 +64,13 @@ export default function Reports() {
           dashboardApi.technicianPerformanceReport(params),
           dashboardApi.technicianPerformanceDeepDive(params),
           billingApi.list(params),
-          inventoryApi.stockSummary(),
           dashboardApi.serviceQualityReport(params),
         ]);
-        const [techReportRes, techDeepDiveRes, billingRes, stockRes, qualityRes] = results;
+        const [techReportRes, techDeepDiveRes, billingRes, qualityRes] = results;
         if (ignore) return;
         const data = (result, fallback) => result.status === 'fulfilled' ? (result.value.data || fallback) : fallback;
         const failedSections = results
-          .map((result, index) => result.status === 'rejected' ? ['performance summary', 'technician details', 'financial', 'inventory', 'service quality'][index] : null)
+          .map((result, index) => result.status === 'rejected' ? ['performance summary', 'technician details', 'financial', 'service quality'][index] : null)
           .filter(Boolean);
         setTechReport(data(techReportRes, {
           total_service_completed: 0,
@@ -70,7 +80,6 @@ export default function Reports() {
         }));
         setTechDeepDive(data(techDeepDiveRes, []));
         setBillingRows(data(billingRes, []));
-        setStockSummary(data(stockRes, []));
         setQualityReport(data(qualityRes, { summary: {}, technicians: [] }));
         if (failedSections.length) setError(`Some report data could not be loaded: ${failedSections.join(', ')}.`);
       } catch {
@@ -101,7 +110,7 @@ export default function Reports() {
           <h2>Reports</h2>
           <p>Technician performance, finance, and inventory reporting</p>
         </div>
-        <div className="reports-filters">
+        {view === 'technicians' && <div className="reports-filters">
           <label style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>Technician</label>
           <select
             className="form-select"
@@ -118,9 +127,13 @@ export default function Reports() {
             ))}
           </select>
           <DateRangePicker start={dateFilter.from} end={dateFilter.to} onChange={(from, to) => setDateFilter({ from, to })} />
-        </div>
+        </div>}
       </div>
-
+      <div className="reports-filters" role="group" aria-label="Report view">
+        <button type="button" className={view === 'technicians' ? 'btn btn-primary' : 'btn btn-secondary'} aria-pressed={view === 'technicians'} onClick={() => setView('technicians')}>Technician Reports</button>
+        <button type="button" className={view === 'stock' ? 'btn btn-primary' : 'btn btn-secondary'} aria-pressed={view === 'stock'} onClick={() => setView('stock')}>Inventory: Current Stock</button>
+      </div>
+      {view === 'technicians' && <>
       {error && <div className="toast toast-error" style={{ marginBottom: 12 }}>⚠️ {error}</div>}
       {loading ? <div className="loading-center"><div className="spinner" /><span>Loading reports...</span></div> : (
         <div className="reports-sections">
@@ -299,9 +312,13 @@ export default function Reports() {
             </div>
           </div>
 
+        </div>
+      )}
+      </>}
+      {view === 'stock' && (stockError ? <p role="alert">Unable to load current stock. <button type="button" className="btn btn-secondary" onClick={() => setStockError(false)}>Retry</button></p> : stockSummary === null ? <p role="status">Loading current stock...</p> : (
           <div className="card">
             <div className="card-header">
-              <h3 className="card-title">4) Inventory Report - Current Stock</h3>
+              <h3 className="card-title">Inventory Report - Current Stock</h3>
             </div>
             <div className="table-wrapper" style={{ border: 'none' }}>
               <table className="table">
@@ -332,8 +349,7 @@ export default function Reports() {
               </table>
             </div>
           </div>
-        </div>
-      )}
+      ))}
     </div>
   );
 }

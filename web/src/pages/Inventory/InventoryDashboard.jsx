@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { LayoutDashboard, Layers, History, ChartNoAxesCombined, Tag, Plus, Download, Upload, Printer, Search, RefreshCw, Pencil, Trash2, Copy, X, Package, TriangleAlert, Wallet, ChevronLeft, ChevronRight } from 'lucide-react';
 import { inventoryApi, staffApi, customersApi } from '../../api';
@@ -85,8 +85,17 @@ export default function InventoryDashboard() {
   const purchaseValue = items.reduce((sum, item) => sum + Number(item.current_quantity || 0) * Number(item.purchase_price || 0), 0);
   const sellingValue = items.reduce((sum, item) => sum + Number(item.current_quantity || 0) * Number(item.selling_price || 0), 0);
   const sourceRows = tab === 'log' ? transactions : report;
+  const itemIndex = useMemo(() => {
+    const barcode = new Map();
+    const model = new Map();
+    items.forEach((item, index) => {
+      if (!barcode.has(item.barcode)) barcode.set(item.barcode, index);
+      if (!model.has(item.model_number)) model.set(item.model_number, index);
+    });
+    return { barcode, model };
+  }, [items]);
   const visibleReport = sourceRows.filter(row => {
-    const item = items.find(item => item.barcode === row.barcode || item.model_number === row.model_number);
+    const item = items[Math.min(itemIndex.barcode.get(row.barcode) ?? Infinity, itemIndex.model.get(row.model_number) ?? Infinity)];
     const rowLow = row.low_stock === 'YES';
     return (!month || String(row.transaction_datetime || '').startsWith(month)) && (!person || (row.linked_technician_id || row.staff_id) === person) && (!direction || (direction === 'out' ? Number(row.quantity_changed) < 0 : Number(row.quantity_changed) >= 0)) && (!category || item?.category === category) && (tab !== 'summary' || health === 'all' || (health === 'low' ? rowLow : !rowLow)) && matches([row.model_number, row.item_name, row.barcode, row.customer_details, row.staff_name, row.serial_number, ...(row.serial_numbers || []), item?.item_name, item?.model_number]);
   });

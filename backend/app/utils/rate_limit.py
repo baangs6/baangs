@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, Request
 
 
-async def enforce_rate_limit(db, request: Request, scope: str, limit: int, window_seconds: int, identity: str = ""):
-    client_ip = request.client.host if request.client else "unknown"
+async def enforce_rate_limit(db, request: Request, scope: str, limit: int, window_seconds: int, identity: str = "", *, per_ip: bool = True):
+    client_ip = (request.client.host if request.client else "unknown") if per_ip else ""
     window = int(time.time()) // window_seconds
     key = hashlib.sha256(f"{scope}:{client_ip}:{identity}:{window}".encode()).hexdigest()
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=window_seconds * 2)
