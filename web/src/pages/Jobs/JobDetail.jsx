@@ -7,6 +7,7 @@ import { calculateBillingProfit, paymentStatus } from '../../utils/billingMath';
 import { useAuth } from '../../context/useAuth';
 import AmcPanel from '../../components/AmcPanel';
 import JobItemsEditor from '../../components/JobItemsEditor';
+import JobProfitability from '../../components/JobProfitability';
 import { MdArrowBack, MdEdit, MdAttachMoney, MdVerified, MdClose, MdExpandMore, MdPerson, MdLocationOn, MdEngineering, MdSchedule, MdStar } from 'react-icons/md';
 import { FaWhatsapp } from 'react-icons/fa';
 import { MdDownload } from 'react-icons/md';
@@ -507,6 +508,7 @@ export default function JobDetail() {
       <div className="job-ticket-detail-shell">
         <div className="job-detail-tabs">
           <button type="button" aria-pressed={activeTab === 'details'} className={`job-detail-tab ${activeTab === 'details' ? 'active' : ''}`} onClick={() => setActiveTab('details')}>Ticket Details</button>
+          {user?.role === 'admin' && <button type="button" aria-pressed={activeTab === 'profitability'} className={`job-detail-tab ${activeTab === 'profitability' ? 'active' : ''}`} onClick={() => setActiveTab('profitability')}>Job Profitability</button>}
           <button type="button" aria-pressed={activeTab === 'history'} className={`job-detail-tab ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>History</button>
           <button type="button" aria-pressed={activeTab === 'customer-history'} className={`job-detail-tab ${activeTab === 'customer-history' ? 'active' : ''}`} onClick={() => setActiveTab('customer-history')}>Customer History</button>
           <button type="button" aria-pressed={activeTab === 'files'} className={`job-detail-tab ${activeTab === 'files' ? 'active' : ''}`} onClick={() => setActiveTab('files')}>Files</button>
@@ -644,6 +646,8 @@ export default function JobDetail() {
       </div>}
       </>
       )}
+
+      {activeTab === 'profitability' && user?.role === 'admin' && <JobProfitability key={jobId} job={job} bill={billing} />}
 
       {activeTab === 'history' && (
       <div id="job-history" className="job-detail-panel">

@@ -77,6 +77,46 @@ export default function JobDetailScreen({ route }) {
   const [saving, setSaving] = useState(false);
   const [visitNote, setVisitNote] = useState('');
   const [noteSaving, setNoteSaving] = useState(false);
+  const [labour, setLabour] = useState(null);
+  const [labourHours, setLabourHours] = useState('');
+  const [travelKm, setTravelKm] = useState('');
+  const [labourBusy, setLabourBusy] = useState(false);
+
+  useEffect(() => {
+    if (user?.role !== 'technician') return;
+    let active = true;
+    setLabour(null);
+    jobsApi.myLabour(jobId).then(({ data }) => {
+      if (!active) return;
+      setLabour(data);
+      setLabourHours(data.hours == null ? '' : String(data.hours));
+      setTravelKm(data.travel_km == null ? '' : String(data.travel_km));
+    }).catch(() => { if (active) setLabour({ unavailable: true }); });
+    return () => { active = false; };
+  }, [jobId, user?.role]);
+
+  const saveLabourHours = async () => {
+    if (labourBusy) return;
+    const hours = Number(labourHours);
+    const km = travelKm.trim() === '' ? null : Number(travelKm);
+    if (!labourHours.trim() || !Number.isFinite(hours) || hours < 0 || hours > 1000) {
+      Alert.alert('Invalid hours', 'Enter your total hours on this job, from 0 to 1000.');
+      return;
+    }
+    if (km != null && (!Number.isFinite(km) || km < 0 || km > 10000)) {
+      Alert.alert('Invalid distance', 'Enter the total kilometres for this job, from 0 to 10000.');
+      return;
+    }
+    setLabourBusy(true);
+    try {
+      await jobsApi.saveLabour(jobId, user.staff_id, { hours, travel_km: km });
+      setLabour({ hours, travel_km: km });
+    } catch (error) {
+      Alert.alert('Could not save hours', error.response?.data?.detail || 'Please try again.');
+    } finally {
+      setLabourBusy(false);
+    }
+  };
 
   const saveVisitNote = async () => {
     if (noteSaving || !visitNote.trim()) return;
@@ -646,6 +686,20 @@ export default function JobDetailScreen({ route }) {
         </View>
       )}
 
+      {user?.role === 'technician' && labour && job.status !== 'cancelled' && <View style={styles.card}>
+        <Text style={styles.sectionTitle}>My Hours &amp; Travel</Text>
+        {labour.unavailable ? <Text style={styles.updateNotes}>Hours could not be loaded.</Text> : <>
+          <Text style={styles.updateNotes}>{labour.locked ? 'Confirmed by admin' : labour.hours == null ? 'Not recorded' : `Saved: ${labour.hours} hours`}</Text>
+          {labour.travel_km != null && <Text style={styles.updateNotes}>Recorded travel: {labour.travel_km} km</Text>}
+          {!labour.locked && <>
+            <TextInput style={styles.input} accessibilityLabel="Total hours on this job" placeholder="Total hours across all visits" keyboardType="decimal-pad" value={labourHours} onChangeText={setLabourHours} />
+            <TextInput style={styles.input} accessibilityLabel="Total travel kilometres on this job" placeholder="Total travel across all visits (km)" keyboardType="decimal-pad" value={travelKm} onChangeText={setTravelKm} />
+            <TouchableOpacity style={styles.updateBtn} disabled={labourBusy} onPress={saveLabourHours}>
+              <Text style={styles.updateBtnText}>{labourBusy ? 'Saving...' : 'Save Hours & Travel'}</Text>
+            </TouchableOpacity>
+          </>}
+        </>}
+      </View>}
       {isAdmin && job.status === 'complete' && bill === null && <TouchableOpacity style={styles.updateBtn} onPress={() => setShowBillingModal(true)}>
         <Text style={styles.updateBtnText}>Create Bill</Text>
       </TouchableOpacity>}

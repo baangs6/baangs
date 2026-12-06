@@ -377,6 +377,8 @@ async def get_job(job_id: str, current_user: dict = Depends(get_current_user)):
     usage = await usage_cursor.to_list(None)
     for u in usage:
         u["_id"] = str(u["_id"])
+        if current_user["role"] != "admin":
+            u.pop("unit_purchase_cost", None)
 
     await annotate_amc(db, [job])
     formatted = _format_job(job)

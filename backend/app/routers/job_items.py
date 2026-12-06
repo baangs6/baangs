@@ -66,6 +66,7 @@ def plan_items(existing, requested, catalogue, job_id, user_id):
             "inventory_item_id": str(stock["_id"]), "barcode": item.barcode,
             "item_name": stock["item_name"], "model_number": model,
             "technician_id": None, "usage_datetime": now_ist_str(),
+            "unit_purchase_cost": stock.get("purchase_price") or None,
         }
         values = item.model_dump(exclude={"usage_id", "barcode"})
         values.update(serial_number=serial, unit_selling_price=round(item.unit_selling_price, 2))
@@ -158,7 +159,7 @@ async def edit_items(job_id: str, data: JobItemsEdit, user=Depends(require_admin
                             "selling_price": match["unit_selling_price"]}
                 manual.append(item)
             await db.daily_updates.update_one({"_id": update["_id"]}, {"$set": {
-                "inventory_used": snapshot, "manual_inventory_items": manual,
+                "inventory_used": [{key: value for key, value in row.items() if key != "unit_purchase_cost"} for row in snapshot], "manual_inventory_items": manual,
             }}, session=session)
 
         bill = await db.billing.find_one({"job_id": job_id}, session=session)

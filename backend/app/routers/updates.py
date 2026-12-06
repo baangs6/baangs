@@ -450,12 +450,13 @@ async def create_update(data: DailyUpdateCreate, current_user: dict = Depends(ge
                 "serial_number": serial_number or None,
                 "quantity_used": item_usage.quantity_used,
                 "unit_selling_price": float(inv_item.get("selling_price", 0) or 0),
+                "unit_purchase_cost": inv_item.get("purchase_price") or None,
                 "warranty_years": item_usage.warranty_years if "warranty_years" in item_usage.model_fields_set else inv_item.get("warranty_years"),
                 "technician_id": staff_id,
                 "usage_datetime": now_ist_str()
             }
             inventory_records.append(usage_doc)
-            processed_inventory.append(usage_doc)
+            processed_inventory.append({key: value for key, value in usage_doc.items() if key != "unit_purchase_cost"})
             
             # Transaction log
             txn_doc = {
@@ -629,6 +630,7 @@ async def verify_manual_inventory(
         "serial_number": serial_number or None,
         "quantity_used": qty_used,
         "unit_selling_price": selling_price,
+        "unit_purchase_cost": purchase_price or None,
         "warranty_years": merged_data.get("warranty_years"),
         "technician_id": technician_id,
         "usage_datetime": now_str

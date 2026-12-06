@@ -107,6 +107,9 @@ export const customersApi = {
 
 // Jobs
 export const jobsApi = {
+  routedTravel: jobId => api.post(`/jobs/${encodeURIComponent(jobId)}/routed-travel`),
+  profitability: jobId => api.get(`/jobs/${encodeURIComponent(jobId)}/profitability`),
+  saveLabour: (jobId, staffId, data) => api.put(`/jobs/${encodeURIComponent(jobId)}/labour/${encodeURIComponent(staffId)}`, data),
   items: (id) => api.get(`/jobs/${id}/items`),
   editItems: (id, data) => api.put(`/jobs/${id}/items`, data),
   list: (params) => api.get('/jobs/', { params }),

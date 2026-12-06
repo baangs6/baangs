@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from typing import Optional
 import secrets
 
@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     CLOUDINARY_CLOUD_NAME: Optional[str] = None
     CLOUDINARY_API_KEY: Optional[str] = None
     CLOUDINARY_API_SECRET: Optional[str] = None
+    GOOGLE_MAPS_ROUTES_API_KEY: SecretStr | None = None
 
     APP_NAME: str = "Baangs FSM"
     ENVIRONMENT: str = "development"

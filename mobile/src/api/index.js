@@ -122,6 +122,8 @@ export const authApi = {
 };
 
 export const jobsApi = {
+  myLabour: jobId => api.get(`/jobs/${encodeURIComponent(jobId)}/labour/me`),
+  saveLabour: (jobId, staffId, data) => api.put(`/jobs/${encodeURIComponent(jobId)}/labour/${encodeURIComponent(staffId)}`, data),
   list: (params) => api.get('/jobs/', { params }),
   listAll: async (params = {}) => {
     const rows = [];
