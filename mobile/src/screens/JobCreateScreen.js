@@ -47,7 +47,8 @@ export default function JobCreateScreen({ navigation }) {
     return () => { active = false; };
   }, [selectedCustomer?.customer_id]);
   const siteKey = value => (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
-  const coverage = amcRows.find(c => c.status === 'active' && siteKey(c.location) === siteKey(form.location));
+  const activeBranch = selectedCustomer?.branches?.find(branch => branch.branch_id === form.branch_id);
+  const coverage = amcRows.find(c => c.status === 'active' && (c.branch_id ? c.branch_id === activeBranch?.branch_id : siteKey(c.location) === siteKey(selectedCustomer?.branches?.length ? activeBranch?.location : form.location)));
 
   React.useEffect(() => {
     let active = true;
@@ -90,6 +91,8 @@ export default function JobCreateScreen({ navigation }) {
     setCustomerSearch('');
     setForm((prev) => ({
       ...prev,
+      customer_id: c.customer_id,
+      branch_id: c.branches?.length === 1 ? c.branches[0].branch_id : null,
       customer_name: c.customer_name || c.name || prev.customer_name,
       customer_nickname: c.nickname || '',
       phone_number: c.phone_number || c.phone || prev.phone_number,
@@ -101,7 +104,9 @@ export default function JobCreateScreen({ navigation }) {
 
   const submit = async () => {
     if (saving) return;
-    const missing = [['Customer name', form.customer_name], ['Phone number', form.phone_number], ['Location / Address', form.location], ['Technician', form.assigned_staff_id]].filter(([, value]) => !String(value || '').trim()).map(([label]) => label);
+    const branches = selectedCustomer?.branches || [];
+    const branch = branches.find(row => row.branch_id === form.branch_id);
+    const missing = [['Customer name', form.customer_name], ['Phone number', form.phone_number], ['Location / Address', branch?.location || form.location], ['Technician', form.assigned_staff_id], ['Service Branch', branches.length ? branch?.branch_id : 'not required']].filter(([, value]) => !String(value || '').trim()).map(([label]) => label);
     if (missing.length) {
       Alert.alert('Missing details', `Please enter: ${missing.join(', ')}.`);
       return;
@@ -113,7 +118,7 @@ export default function JobCreateScreen({ navigation }) {
         customer_name: form.customer_name.trim(),
         customer_nickname: form.customer_nickname.trim(),
         phone_number: form.phone_number.trim(),
-        location: form.location.trim(),
+        location: (branch?.location || form.location).trim(),
         complaint: form.complaint.trim(),
       };
       const res = await jobsApi.create(payload);
@@ -133,11 +138,11 @@ export default function JobCreateScreen({ navigation }) {
       <Text style={styles.title}>Create New Job</Text>
       <Text style={styles.sub}>Add the same job details from the web panel inside the app.</Text>
 
-      <Field label="Customer Name" value={form.customer_name} onChangeText={(v) => { update('customer_name', v); setSelectedCustomerId(null); setCustomers([]); setCustomerSearch(v); }} colors={colors} />
+      <Field label="Customer Name" value={form.customer_name} onChangeText={(v) => { setForm(prev => ({ ...prev, customer_name: v, customer_id: null, branch_id: null })); setSelectedCustomerId(null); setCustomers([]); setCustomerSearch(v); }} colors={colors} />
       {amcError && <Text style={{ color: colors.text }}>Unable to check AMC coverage.</Text>}
       {coverage && <Text style={{ color: '#20b878', fontWeight: '700', marginVertical: 10 }}>AMC Customer | {coverage.free_visits_used}/4 visits used | {coverage.free_visits_remaining} free remaining{coverage.free_visits_remaining === 0 ? ' | Extra visit charges apply' : ''}</Text>}
       <Field label="Nickname (internal)" value={form.customer_nickname} onChangeText={(v) => update('customer_nickname', v)} colors={colors} />
-      <Field label="Phone Number" value={form.phone_number} onChangeText={(v) => { update('phone_number', v); setSelectedCustomerId(null); setCustomers([]); setCustomerSearch(v); }} keyboardType="phone-pad" colors={colors} />
+      <Field label="Phone Number" value={form.phone_number} onChangeText={(v) => { setForm(prev => ({ ...prev, phone_number: v, customer_id: null, branch_id: null })); setSelectedCustomerId(null); setCustomers([]); setCustomerSearch(v); }} keyboardType="phone-pad" colors={colors} />
       {customerLoading && <ActivityIndicator color={colors.accent} />}
       {!!customerError && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{customerError}</Text>}
       {!!lookupError && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{lookupError}</Text>}
@@ -154,8 +159,15 @@ export default function JobCreateScreen({ navigation }) {
           ))}
         </View>
       )}
-      <Field label="Location / Address" value={form.location} onChangeText={(v) => update('location', v)} colors={colors} />
-      <Field label="Map Location" value={form.map_location} onChangeText={(v) => update('map_location', v)} placeholder="latitude,longitude" colors={colors} />
+      {!!selectedCustomer?.branches?.length && <View style={styles.suggestionBox}>
+        <Text style={styles.suggestionTitle}>Service Branch</Text>
+        {selectedCustomer.branches.map(branch => <TouchableOpacity key={branch.branch_id} accessibilityRole="button" accessibilityState={{ selected: branch.branch_id === form.branch_id }} style={styles.suggestionItem} onPress={() => setForm(prev => ({ ...prev, branch_id: branch.branch_id, location: branch.location, map_location: branch.map_location || '', site_type: branch.site_type || '' }))}>
+          <Text style={styles.suggestionName}>{branch.branch_id === form.branch_id ? 'Selected: ' : ''}{branch.name}</Text>
+          <Text style={styles.suggestionMeta}>{branch.location}</Text>
+        </TouchableOpacity>)}
+      </View>}
+      {!selectedCustomer?.branches?.length && <Field label="Location / Address" value={form.location} onChangeText={(v) => update('location', v)} colors={colors} />}
+      {selectedCustomer?.branches?.length ? (activeBranch?.map_location ? <Text style={styles.suggestionMeta}>{activeBranch.map_location}</Text> : null) : <Field label="Map Location" value={form.map_location} onChangeText={(v) => update('map_location', v)} placeholder="latitude,longitude" colors={colors} />}
       <DropdownField label="Work Type" value={form.work_type} options={(lookups.service_types || []).map((o) => o.value).concat(['installation', 'maintenance', 'complaint'])} onSelect={(v) => update('work_type', v)} styles={styles} />
       <DropdownField label="Site Type" value={form.site_type} options={['Home', 'Office', 'Shop', 'Apartment', 'Other']} onSelect={(v) => update('site_type', v)} styles={styles} />
       <DropdownField label="Priority" value={form.priority} options={['low', 'medium', 'high', 'urgent']} onSelect={(v) => update('priority', v)} styles={styles} />

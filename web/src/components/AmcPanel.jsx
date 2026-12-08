@@ -51,6 +51,13 @@ export default function AmcPanel({ customer, job, onChange }) {
     </article>)}
     {!job && isAdmin && !form && <button className="btn btn-primary" style={{ marginTop: 12 }} onClick={() => setForm({ start_date: '', location: customer.location || '', nickname: customer.nickname || '', amount: 0, notes: '' })}>Add / Renew AMC</button>}
     {form && <form onSubmit={e => { e.preventDefault(); save(() => amcApi.create(id, form)); }} style={{ marginTop: 16 }}>
+      {!!customer?.branches?.length && <label className="form-group">Service Branch<select className="form-select" value={customer.branches.find(branch => branch.location === form.location && branch.name === form.nickname)?.branch_id || ''} onChange={event => {
+        const branch = customer.branches.find(row => row.branch_id === event.target.value);
+        if (branch) setForm({ ...form, branch_id: branch.branch_id, location: branch.location, nickname: branch.name });
+      }}>
+        <option value="">Select a branch to fill its address</option>
+        {customer.branches.map(branch => <option key={branch.branch_id} value={branch.branch_id}>{branch.name} · {branch.location}</option>)}
+      </select></label>}
       <div className="form-grid">{[['location', 'Location', 'text'], ['nickname', 'Site nickname', 'text'], ['start_date', 'Start date', 'date'], ['amount', 'Contract amount', 'number']].map(([key, label, type]) => <label className="form-group" key={key}>{label}<input className="form-input" type={type} min={type === 'number' ? 0 : undefined} step={type === 'number' ? '0.01' : undefined} required={key === 'location' || key === 'start_date'} value={form[key]} onChange={e => setForm({ ...form, [key]: e.target.value })} /></label>)}</div>
       <label className="form-group">Terms / notes<textarea className="form-input" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} /></label>
       <button className="btn btn-primary" disabled={busy}>Save Contract</button> <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => setForm(null)}>Cancel</button>

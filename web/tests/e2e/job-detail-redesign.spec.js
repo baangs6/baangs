@@ -119,6 +119,11 @@ test('saved job invoice records partial and full payments', async ({ page }) => 
   await payment.getByLabel('Payment received date').fill('2026-01-01');
   await payment.getByRole('button', { name: 'Record Payment' }).click();
   await expect(page.getByText('Partially Paid', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'View Bill', exact: true }).click();
+  const lockedInvoice = page.getByRole('dialog', { name: 'View Invoice' });
+  await expect(lockedInvoice.getByRole('button', { name: 'Save changes' })).toHaveCount(0);
+  await expect(lockedInvoice.getByRole('button', { name: 'Add / Edit Items' })).toHaveCount(0);
+  await lockedInvoice.getByRole('button', { name: 'Close bill editor' }).click();
   await expect(page.getByText(/Last recorded receipt date: 01-Jan-2026/)).toBeVisible();
   await expect(payment.getByLabel('Payment received (Rs)')).toHaveAttribute('max', '300');
   await payment.getByLabel('Payment received (Rs)').fill('300');

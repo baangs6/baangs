@@ -72,6 +72,8 @@ async def create_indexes():
     await db.attendance.create_index([("staff_id", 1), ("date", 1)])
     # Billing
     await db.billing.create_index("job_id", unique=True)
+    await db.warranty_service.create_index("active_serial", unique=True, sparse=True)
+    await db.warranty_service.create_index("case_id", unique=True)
 
 
 def get_db():

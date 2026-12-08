@@ -80,7 +80,10 @@ app.add_middleware(
 )
 
 # Register routers
-from .routers import amc, quotations, job_items, job_costs
+from .routers import amc, quotations, job_items, job_costs, inventory_receipts, inventory_controls, warranty_service
+app.include_router(warranty_service.router)
+app.include_router(inventory_controls.router)
+app.include_router(inventory_receipts.router)
 app.include_router(job_costs.router)
 app.include_router(job_items.router)
 app.include_router(quotations.router)

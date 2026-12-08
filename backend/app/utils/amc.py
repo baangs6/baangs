@@ -1,10 +1,17 @@
 from datetime import date, timedelta
 from fastapi import HTTPException
 from .timezone import today_ist_str
+from .invoice_lock import invoice_locked
 
 
 def site_key(value):
     return " ".join((value or "").split()).casefold()
+
+
+def same_amc_site(contract, job):
+    if contract.get("branch_id"):
+        return contract["branch_id"] == job.get("branch_id")
+    return site_key(contract.get("location")) == site_key(job.get("location"))
 
 
 def end_date(start):
@@ -37,7 +44,7 @@ async def complete_visit(db, job, session=None):
             raise HTTPException(409, "Linked AMC no longer exists")
         visit = next((v for v in contract.get("visits", []) if v["job_id"] == job["job_id"]), None)
         if visit is None:
-            if contract["customer_id"] != job.get("customer_id") or site_key(contract["location"]) != site_key(job.get("location")):
+            if contract["customer_id"] != job.get("customer_id") or not same_amc_site(contract, job):
                 raise HTTPException(409, "Job location does not match the linked AMC")
             if summary(contract)["status"] != "active":
                 benefits = {"amc_id": contract["amc_id"], "free_service": False, "product_discount_percent": 0}
@@ -76,7 +83,7 @@ async def sync_bill(db, job, session=None):
     if not job.get("amc_benefits"):
         return
     bill = await db.billing.find_one({"job_id": job["job_id"]}, session=session)
-    if bill:
+    if bill and not invoice_locked(bill):
         priced = price_bill(bill, job["amc_benefits"])
         from ..routers.billing import calc_profit
         priced["profit"], priced["profit_percentage"] = calc_profit(priced["invoice_amount"], priced.get("collected_amount"), priced.get("expense"), priced["material_amount"])

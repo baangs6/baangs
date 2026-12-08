@@ -24,7 +24,19 @@ class CustomerUpdate(BaseModel):
     receive_notifications: Optional[bool] = None
 
 
+class BranchCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    location: str = Field(min_length=1, max_length=500)
+    map_location: Optional[str] = Field(None, max_length=1000)
+    site_type: Optional[str] = Field(None, max_length=80)
+
+
+class CustomerBranch(BranchCreate):
+    branch_id: str
+
+
 class CustomerResponse(BaseModel):
+    branches: list[CustomerBranch] = Field(default_factory=list)
     customer_id: str
     customer_name: str
     nickname: Optional[str] = None

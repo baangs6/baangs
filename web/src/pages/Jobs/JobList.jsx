@@ -359,7 +359,7 @@ export default function JobList() {
                       <Link className="jobs-id" state={returnState} to={`/jobs/${job.job_id}`}>{job.job_id}</Link>
                       <span className="jobs-work-type">{job.work_type || '-'}{job.is_small_job && ' | Small Job'}</span>
                     </div>
-                    <Link className="jobs-customer-name" state={returnState} to={`/jobs/${job.job_id}`}>{job.customer_name || 'Customer'}</Link>
+                    <Link className="jobs-customer-name" state={returnState} to={`/jobs/${job.job_id}`}>{job.customer_name || 'Customer'}{job.branch_name ? ` · ${job.branch_name}` : ''}</Link>
                     {job.customer_nickname && <span className="jobs-nickname">{job.customer_nickname}</span>}
                     <div className="jobs-contact">{job.phone_number || '-'}<span>{job.location || 'Location not provided'}</span></div>
                     <AmcIndicator coverage={job.amc_coverage} />

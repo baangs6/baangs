@@ -13,6 +13,7 @@ from ..utils.id_generator import generate_billing_id
 from ..utils.timezone import today_ist_str
 from ..utils.timezone import now_ist_str
 from ..utils.billing_history import billing_history
+from ..utils.invoice_lock import invoice_locked, require_editable_invoice
 from ..utils.amc import complete_visit, sync_bill, price_bill
 
 router = APIRouter(prefix="/billing", tags=["Billing"])
@@ -79,6 +80,8 @@ async def _compute_material_amount(db, job_id: str, usage_docs=None, prices=None
 
 
 async def reconcile_materials(db, billing: dict, usage=None, prices=None) -> dict:
+    if invoice_locked(billing):
+        return billing
     # Preserve the service charge while incorporating subsequently verified items.
     if usage is None:
         usage = await db.job_inventory_usage.find({"job_id": billing["job_id"]}).to_list(None)
@@ -378,6 +381,7 @@ async def update_billing(billing_id: str, data: BillingCreate, _=Depends(require
     existing = await db.billing.find_one({"billing_id": billing_id})
     if not existing:
         raise HTTPException(status_code=404, detail="Billing record not found")
+    require_editable_invoice(existing)
     if existing["job_id"] != data.job_id:
         raise HTTPException(status_code=400, detail="Billing job cannot be changed")
     for field in ("collected_amount", "payment_mode", "payment_id"):
@@ -401,7 +405,7 @@ async def update_billing(billing_id: str, data: BillingCreate, _=Depends(require
         update_data["profit"], update_data["profit_percentage"] = calc_profit(update_data["invoice_amount"], data.collected_amount, data.expense, data.material_amount)
     update_data.update(billing_history(existing, {**existing, **update_data}))
     result = await db.billing.find_one_and_update(
-        {"billing_id": billing_id, "invoice_amount": existing.get("invoice_amount"), "collected_amount": existing.get("collected_amount"), "report_history": existing.get("report_history")},
+        {"billing_id": billing_id, "invoice_amount": existing.get("invoice_amount"), "collected_amount": existing.get("collected_amount"), "report_history": existing.get("report_history"), "report_sent_at": existing.get("report_sent_at")},
         {"$set": update_data},
         return_document=True
     )

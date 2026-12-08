@@ -4,6 +4,7 @@ import re
 import csv
 import io
 from pydantic import ValidationError
+from pymongo.errors import OperationFailure
 from ..models.inventory import (
     InventoryItemCreate,
     InventoryItemUpdate,
@@ -16,7 +17,11 @@ from ..models.inventory import (
     InventoryAdjustmentRequest
 )
 from ..auth.utils import require_admin, require_any, require_admin_or_manager, get_current_user
-from ..database import get_db
+from ..database import get_db, get_db_mode
+from ..utils.inventory_serials import catalog_serials, ensure_serial_unissued, quarantined_serials
+from ..utils.inventory_costs import unit_stock_cost
+from ..utils.inventory_writes import inventory_transaction, next_inventory_barcode
+from .inventory_controls import available_serials, stock_valuation
 from ..utils.id_generator import generate_inventory_item_id, generate_transaction_id
 from ..utils.timezone import now_ist_str
 
@@ -40,13 +45,20 @@ async def price_history(barcode: str, _=Depends(require_admin_or_manager)):
 
 
 @router.get("/", response_model=List[Any])
-async def get_inventory(current_user: dict = Depends(get_current_user)):
+async def get_inventory(current_user: dict = Depends(get_current_user), available_only: bool = False):
     db = get_db()
     items = await db.inventory.find({"status": InventoryStatus.ACTIVE}).to_list(1000)
     
     result = []
     for item in items:
         try:
+            if available_only:
+                if item.get("current_quantity", 0) <= 0:
+                    continue
+                serials = list((await available_serials(db, item)).values())
+                if catalog_serials(item) and not serials:
+                    continue
+                item.update(serial_numbers=serials, serial_number=", ".join(serials) or None)
             # Format id for response
             item["_id"] = str(item.get("_id", item.get("barcode")))
             # Provide defaults for fields that may be missing in older documents
@@ -77,7 +89,6 @@ async def get_summary(current_user: dict = Depends(require_admin)):
         {"$group": {
             "_id": None,
             "total_items": {"$sum": 1},
-            "total_purchase_value": {"$sum": {"$multiply": ["$current_quantity", "$purchase_price"]}},
             "total_selling_value": {"$sum": {"$multiply": ["$current_quantity", "$selling_price"]}},
             "total_quantity": {"$sum": "$current_quantity"}
         }}
@@ -86,7 +97,7 @@ async def get_summary(current_user: dict = Depends(require_admin)):
     summary_list = await summary_cursor.to_list(1)
     
     totals = summary_list[0] if summary_list else {
-        "total_items": 0, "total_purchase_value": 0, "total_selling_value": 0, "total_quantity": 0
+        "total_items": 0, "total_selling_value": 0, "total_quantity": 0
     }
     
     # Low stock
@@ -102,11 +113,13 @@ async def get_summary(current_user: dict = Depends(require_admin)):
     # Last update
     last_txn = await db.inventory_transactions.find().sort("transaction_datetime", -1).limit(1).to_list(1)
     last_update = last_txn[0]["transaction_datetime"] if last_txn else None
+    values = await stock_valuation(db)
 
     return {
         "total_items": totals["total_items"],
         "total_quantity": totals["total_quantity"],
-        "total_purchase_value": totals["total_purchase_value"],
+        "total_purchase_value": values["verified_value"],
+        "unverified_cost_items": values["unverified_items"],
         "total_selling_value": totals["total_selling_value"],
         "low_stock_count": low_stock_count,
         "last_update": last_update
@@ -133,6 +146,7 @@ async def search_item(
     model_number: str | None = Query(None),
     serial_number: str | None = Query(None),
     current_user: dict = Depends(get_current_user),
+    available_only: bool = False,
 ):
     db = get_db()
 
@@ -161,6 +175,17 @@ async def search_item(
             query["$or"] = serial_query
 
     items = await db.inventory.find(query).limit(20).to_list(20)
+    if available_only:
+        available_items = []
+        for item in items:
+            if item.get("current_quantity", 0) <= 0:
+                continue
+            available = await available_serials(db, item)
+            if (serial and serial.casefold() not in available) or (catalog_serials(item) and not available):
+                continue
+            serials = list(available.values())
+            available_items.append({**item, "serial_numbers": serials, "serial_number": ", ".join(serials) or None})
+        items = available_items
     if not items:
         if serial and not model:
             raise HTTPException(status_code=404, detail="No inventory found for this serial number")
@@ -216,20 +241,20 @@ async def get_item(barcode: str, current_user: dict = Depends(get_current_user))
 @router.post("/", response_model=InventoryItemInDB)
 async def create_item(data: InventoryItemCreate, current_user: dict = Depends(require_admin)):
     db = get_db()
-    
-    # Find next available BTLC ID
-    next_seq = 1
-    barcode = ""
-    while True:
-        candidate_id = f"BTLC{next_seq:02d}"
-        exists = await db.inventory.find_one({"barcode": candidate_id})
-        if not exists:
-            barcode = candidate_id
-            break
-        next_seq += 1
-    
+    return await inventory_transaction(db, lambda session: _create_opening_stock(db, session, data, current_user))
+
+
+async def _create_opening_stock(db, session, data, user):
+    barcode = await next_inventory_barcode(db, session, data.barcode)
     item_id = generate_inventory_item_id()
-    item_doc = data.dict()
+    item_doc = data.model_dump()
+    serials = catalog_serials(item_doc)
+    raw_serials = item_doc.get("serial_numbers") or (item_doc.get("serial_number") or "").split(",")
+    if len(serials) != sum(bool(serial.strip()) for serial in raw_serials) or (serials and len(serials) != data.opening_quantity):
+        raise HTTPException(400, "Opening quantity must match the number of serials")
+    for serial in sorted(serials.values(), key=str.casefold):
+        await ensure_serial_unissued(db, session, data.model_number, barcode, serial, check_quarantine=True)
+    item_doc.update(serial_numbers=list(serials.values()), serial_number=", ".join(serials.values()) or None)
     item_doc["_id"] = item_id
     item_doc["barcode"] = barcode 
     
@@ -237,7 +262,7 @@ async def create_item(data: InventoryItemCreate, current_user: dict = Depends(re
     item_doc["created_at"] = now_ist_str()
     item_doc["updated_at"] = now_ist_str()
     
-    await db.inventory.insert_one(item_doc)
+    await db.inventory.insert_one(item_doc, session=session)
     
     # Create opening stock transaction
     txn = {
@@ -248,58 +273,30 @@ async def create_item(data: InventoryItemCreate, current_user: dict = Depends(re
         "transaction_type": TransactionType.OPENING_STOCK,
         "quantity_changed": data.opening_quantity,
         "balance_after_transaction": data.opening_quantity,
-        "done_by_user_id": current_user["user_id"],
+        "done_by_user_id": user["user_id"],
         "transaction_datetime": now_ist_str(),
         "remarks": "Opening stock",
         "purchase_price": item_doc.get("purchase_price", 0),
         "selling_price": item_doc.get("selling_price", 0)
     }
-    await db.inventory_transactions.insert_one(txn)
+    await db.inventory_transactions.insert_one(txn, session=session)
     
     return item_doc
 
 
 @router.post("/bulk", response_model=Dict[str, Any])
 async def bulk_upload_items(items: List[InventoryItemCreate], current_user: dict = Depends(require_admin)):
-    db = get_db()
     success_count = 0
     errors = []
     
     for idx, data in enumerate(items):
-        if not data.barcode:
+        try:
             await create_item(data, current_user)
             success_count += 1
-            continue
-        existing = await db.inventory.find_one({"barcode": data.barcode})
-        if existing:
-            errors.append({"index": idx, "barcode": data.barcode, "error": "Barcode exists"})
-            continue
-            
-        item_id = generate_inventory_item_id()
-        item_doc = data.dict()
-        item_doc["_id"] = item_id
-        item_doc["current_quantity"] = data.opening_quantity
-        item_doc["created_at"] = now_ist_str()
-        item_doc["updated_at"] = now_ist_str()
-        
-        await db.inventory.insert_one(item_doc)
-        
-        txn = {
-            "_id": generate_transaction_id(),
-            "inventory_item_id": item_id,
-            "barcode": data.barcode,
-            "serial_number": item_doc.get("serial_number"),
-            "transaction_type": TransactionType.OPENING_STOCK,
-            "quantity_changed": data.opening_quantity,
-            "balance_after_transaction": data.opening_quantity,
-            "done_by_user_id": current_user["user_id"],
-            "transaction_datetime": now_ist_str(),
-            "remarks": "Bulk upload opening stock",
-            "purchase_price": item_doc.get("purchase_price", 0),
-            "selling_price": item_doc.get("selling_price", 0)
-        }
-        await db.inventory_transactions.insert_one(txn)
-        success_count += 1
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                raise
+            errors.append({"index": idx, "barcode": data.barcode, "error": exc.detail})
         
     return {"success": success_count, "errors": errors}
 
@@ -339,9 +336,15 @@ async def update_item(barcode: str, data: InventoryItemUpdate, current_user: dic
         raise HTTPException(status_code=404, detail="Item not found")
 
     update_data = data.dict(exclude_unset=True)
+    if catalog_serials({**item, **update_data}) != catalog_serials(item):
+        raise HTTPException(409, "Change serial numbers through Stock Control or a stock movement")
+    for key in ("serial_numbers", "serial_number", "status"):
+        update_data.pop(key, None)
     update_data["updated_at"] = now_ist_str()
     
-    await db.inventory.update_one({"barcode": barcode}, {"$set": update_data})
+    result = await db.inventory.update_one({"barcode": barcode, "updated_at": item.get("updated_at")}, {"$set": update_data})
+    if not result.matched_count:
+        raise HTTPException(409, "Stock changed. Reload the item and retry.")
     
     updated_item = await db.inventory.find_one({"barcode": barcode})
     updated_item["_id"] = str(updated_item["_id"])
@@ -355,18 +358,36 @@ async def deactivate_item(barcode: str, current_user: dict = Depends(require_adm
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
 
-    await db.inventory.update_one(
-        {"barcode": barcode}, 
+    if item.get("current_quantity", 0) != 0 or item.get("quarantine"):
+        raise HTTPException(409, "Reconcile or move available and quarantined stock before deactivating this item")
+    result = await db.inventory.update_one(
+        {"barcode": barcode, "current_quantity": item.get("current_quantity"), "updated_at": item.get("updated_at"),
+         "quarantine": item.get("quarantine")},
         {"$set": {"status": InventoryStatus.INACTIVE, "updated_at": now_ist_str()}}
     )
+    if not result.matched_count:
+        raise HTTPException(409, "Stock changed. Reload before deactivating.")
     return {"message": "Item deactivated successfully"}
 
 
 @router.post("/{barcode}/adjust", response_model=Dict[str, Any])
 async def adjust_stock(barcode: str, data: InventoryAdjustmentRequest, current_user: dict = Depends(require_admin)):
-    data = data.model_dump()
+    if get_db_mode() != "mongo":
+        raise HTTPException(503, "Stock adjustments require transactional MongoDB")
     db = get_db()
-    item = await db.inventory.find_one({"barcode": barcode})
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(
+                lambda active: _adjust_stock(db, active, barcode, data.model_dump(), current_user)
+            )
+    except OperationFailure as exc:
+        if exc.code == 20:
+            raise HTTPException(503, "Stock adjustments require a MongoDB replica set or sharded cluster") from exc
+        raise
+
+
+async def _adjust_stock(db, session, barcode, data, current_user):
+    item = await db.inventory.find_one({"barcode": barcode}, session=session)
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
     if item.get("status") != "active":
@@ -379,24 +400,42 @@ async def adjust_stock(barcode: str, data: InventoryAdjustmentRequest, current_u
     if (kind in {"STOCK_OUT", "stock_used", "STOCK_USED"} and quantity_changed > 0) or (kind in {"STOCK_IN", "stock_added"} and quantity_changed < 0):
         raise HTTPException(400, "Quantity sign does not match movement type")
     serials = [serial.strip() for serial in data["serial_numbers"] if serial.strip()]
-    if len(serials) != len(set(serials)) or (serials and len(serials) != abs(quantity_changed)):
+    keys = {serial.casefold() for serial in serials}
+    known = catalog_serials(item)
+    if len(serials) != len(keys) or ((known or serials) and len(serials) != abs(quantity_changed)):
         raise HTTPException(400, "Selected serial count must equal quantity, with no duplicates")
-    known = item.get("serial_numbers") or [s.strip() for s in (item.get("serial_number") or "").split(",") if s.strip()]
-    if quantity_changed < 0 and any(serial not in known for serial in serials):
+    if quantity_changed < 0 and not keys.issubset(known):
         raise HTTPException(400, "Selected serial is not recorded for this item")
+    if quantity_changed > 0 and keys.intersection(known):
+        raise HTTPException(400, "Selected serial is already recorded for this item")
+    for serial in serials:
+        await ensure_serial_unissued(db, session, item.get("model_number"), barcode, serial, check_quarantine=True)
+    if quantity_changed < 0:
+        serials = [known[serial.casefold()] for serial in serials]
     new_quantity = item["current_quantity"] + quantity_changed
     if new_quantity < 0:
         raise HTTPException(status_code=400, detail="Adjustment would result in negative stock")
         
+    fields = {"updated_at": now_ist_str()}
+    if quantity_changed > 0 and "receipt_weighted_cost" in item:
+        fields["receipt_weighted_cost"] = None
+    if serials:
+        remaining = [value for key, value in known.items() if quantity_changed > 0 or key not in keys]
+        if quantity_changed > 0:
+            remaining.extend(serials)
+        fields.update(serial_numbers=remaining, serial_number=", ".join(remaining) or None)
+        if "receipt_serial_costs" in item:
+            fields["receipt_serial_costs"] = [entry for entry in item["receipt_serial_costs"] if entry["serial"].casefold() not in keys]
     result = await db.inventory.find_one_and_update(
         {"barcode": barcode, "current_quantity": item["current_quantity"]},
-        {"$inc": {"current_quantity": quantity_changed}, "$set": {"updated_at": now_ist_str()}}, return_document=True
+        {"$inc": {"current_quantity": quantity_changed}, "$set": fields}, return_document=True, session=session,
     )
     if not result:
         raise HTTPException(409, "Stock changed. Refresh the item before retrying.")
     
     # Log transaction
     txn_type = data.get("transaction_type") or (TransactionType.STOCK_ADDED if quantity_changed >= 0 else TransactionType.STOCK_ADJUSTED)
+    costs = [unit_stock_cost(item, serial) for serial in serials] if serials else [unit_stock_cost(item)]
     txn = {
         "_id": generate_transaction_id(),
         "inventory_item_id": str(item["_id"]),
@@ -404,7 +443,7 @@ async def adjust_stock(barcode: str, data: InventoryAdjustmentRequest, current_u
         "serial_number": ", ".join(serials) if serials else None,
         "serial_numbers": serials,
         "transaction_type": txn_type,
-        "purchase_price": item.get("purchase_price"),
+        "purchase_price": (sum(costs) / len(costs) if all(cost is not None for cost in costs) else None) if quantity_changed < 0 else None,
         "selling_price": item.get("selling_price"),
         "quantity_changed": quantity_changed,
         "balance_after_transaction": new_quantity,
@@ -418,7 +457,7 @@ async def adjust_stock(barcode: str, data: InventoryAdjustmentRequest, current_u
         "linked_technician_id": data.get("linked_technician_id") or data.get("staff_id"),
         "linked_job_id": data.get("linked_job_id")
     }
-    await db.inventory_transactions.insert_one(txn)
+    await db.inventory_transactions.insert_one(txn, session=session)
     
     return {"message": "Stock adjusted successfully", "new_quantity": new_quantity}
 
@@ -473,7 +512,8 @@ async def get_sold_details(current_user: dict = Depends(require_admin_or_manager
     # "Sold" usually means STOCK_OUT or STOCK_USED where quantity_changed < 0
     # In the images, it shows project/customer details.
     txns = await db.inventory_transactions.find({
-        "transaction_type": {"$in": ["STOCK_OUT", "STOCK_USED", "stock_used"]}
+        "transaction_type": {"$in": ["STOCK_OUT", "STOCK_USED", "stock_used", "stock_adjusted"]},
+        "quantity_changed": {"$lt": 0},
     }).sort("transaction_datetime", -1).to_list(1000)
     
     res = []
@@ -483,13 +523,9 @@ async def get_sold_details(current_user: dict = Depends(require_admin_or_manager
         item = await db.inventory.find_one({"barcode": t["barcode"]})
         if item:
             t["item_name"] = item["item_name"]
-            if t.get("purchase_price") is None:
-                t["purchase_price"] = item["purchase_price"]
-            if t.get("selling_price") is None:
-                t["selling_price"] = item["selling_price"]
         qty = abs(float(t.get("quantity_changed", 0) or 0))
-        t["sold_price"] = float(t.get("selling_price", 0) or 0)
-        t["sale_amount"] = float(t.get("amount_paid", 0) or 0) or round(qty * t["sold_price"], 2)
+        t["sold_price"] = t.get("selling_price")
+        t["sale_amount"] = float(t.get("amount_paid") or 0) or (round(qty * t["sold_price"], 2) if t["sold_price"] is not None else None)
         staff_id = t.get("linked_technician_id") or t.get("staff_id")
         if staff_id:
             staff = await db.staff.find_one({"staff_id": staff_id})

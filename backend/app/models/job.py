@@ -18,6 +18,8 @@ class JobPriority(str, Enum):
 
 
 class JobCreate(BaseModel):
+    customer_id: Optional[str] = None
+    branch_id: Optional[str] = None
     is_small_job: bool = False
     # Customer fields (auto-dedup by phone number)
     customer_name: str
@@ -67,6 +69,8 @@ class JobRejectRequest(BaseModel):
 
 
 class JobResponse(BaseModel):
+    branch_id: Optional[str] = None
+    branch_name: Optional[str] = None
     is_small_job: bool = False
     amc_coverage: Optional[dict] = None
     job_id: str

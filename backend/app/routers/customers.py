@@ -1,7 +1,8 @@
 from fastapi import APIRouter, HTTPException, Depends, Query
 from typing import List, Optional
 import re
-from ..models.customer import CustomerCreate, CustomerUpdate, CustomerResponse
+from uuid import uuid4
+from ..models.customer import BranchCreate, CustomerBranch, CustomerCreate, CustomerUpdate, CustomerResponse
 from ..auth.utils import require_admin, require_admin_or_manager, require_any
 from ..database import get_db
 from ..utils.id_generator import generate_customer_id, make_customer_key
@@ -11,9 +12,27 @@ from ..utils.warranty import warranty_details
 router = APIRouter(prefix="/customers", tags=["Customers"])
 
 
+@router.post("/{customer_id}/branches", response_model=CustomerBranch, status_code=201)
+async def add_branch(customer_id: str, data: BranchCreate, _=Depends(require_admin)):
+    branch = {**data.model_dump(), "name": data.name.strip(), "location": data.location.strip(), "branch_id": uuid4().hex}
+    if not branch["name"] or not branch["location"]:
+        raise HTTPException(400, "Branch name and service address are required")
+    db = get_db()
+    result = await db.customers.update_one(
+        {"customer_id": customer_id, "branches.99": {"$exists": False}},
+        {"$push": {"branches": branch}},
+    )
+    if not result.matched_count:
+        if not await db.customers.find_one({"customer_id": customer_id}):
+            raise HTTPException(404, "Customer not found")
+        raise HTTPException(409, "Customer branch limit reached")
+    return branch
+
+
 def _format_customer(c: dict) -> dict:
     return {
         "customer_id": c["customer_id"],
+        "branches": c.get("branches") or [],
         "customer_name": c["customer_name"],
         "nickname": c.get("nickname") or None,
         "phone_number": c["phone_number"],
@@ -45,6 +64,8 @@ async def list_customers(
             {"nickname": {"$regex": search, "$options": "i"}},
             {"phone_number": {"$regex": search, "$options": "i"}},
             {"location": {"$regex": search, "$options": "i"}},
+            {"branches.name": {"$regex": search, "$options": "i"}},
+            {"branches.location": {"$regex": search, "$options": "i"}},
         ]}
     customers = await db.customers.find(query).skip(skip).limit(limit).to_list(limit)
     return [_format_customer(c) for c in customers]
@@ -96,7 +117,7 @@ async def get_customer(customer_id: str, _=Depends(require_admin_or_manager)):
 async def get_customer_jobs(customer_id: str, _=Depends(require_admin_or_manager)):
     db = get_db()
     jobs = await db.jobs.find({"customer_id": customer_id}).to_list(200)
-    return [{"job_id": j["job_id"], "work_type": j["work_type"], "status": j["status"],
+    return [{"job_id": j["job_id"], "branch_name": j.get("branch_name"), "branch_id": j.get("branch_id"), "work_type": j["work_type"], "status": j["status"],
              "service_request_date": j["service_request_date"], "priority": j["priority"]}
             for j in jobs]
 

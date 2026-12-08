@@ -352,7 +352,7 @@ export default function JobsScreen({ navigation, route }) {
                 <Text style={[styles.badgeText, { color: STATUS_COLORS[job.status] }]}>{job.status?.replace('_', ' ')}</Text>
               </View>
             </View>
-            <Text style={styles.customerName}>{job.customer_name}</Text>
+            <Text style={styles.customerName}>{job.customer_name}{job.branch_name ? ` · ${job.branch_name}` : ''}</Text>
             {job.amc_coverage && <Text style={{ color: '#20b878', fontWeight: '700', marginVertical: 6 }}>AMC Customer | {job.amc_coverage.free_visits_used}/4 visits used | {job.amc_coverage.free_visits_remaining} free remaining{job.amc_coverage.free_visits_remaining === 0 ? ' | Extra visit charges apply' : ''}</Text>}
             {!!job.customer_nickname && <Text style={styles.detail}>Nickname: {job.customer_nickname}</Text>}
             <Text style={styles.detail}>{job.phone_number} · {job.location || 'No location'}</Text>

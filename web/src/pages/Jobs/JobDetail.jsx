@@ -493,6 +493,7 @@ export default function JobDetail() {
     items: total.items + (update.inventory_used?.length || 0) + (update.manual_inventory_items?.length || 0),
   }), { visits: 0, expense: 0, collected: 0, items: 0 });
   const billingProfit = calculateBillingProfit(billing || {});
+  const billLocked = Boolean(billing?.report_sent_at || Number(billing?.collected_amount || 0) > 0);
   const billBalance = Math.max(0, Math.round((Number(billing?.invoice_amount || 0) - Number(billing?.collected_amount || 0)) * 100) / 100);
   const billItems = job.inventory_used || [];
   const billMaterials = billItems.reduce((sum, item) => sum + Number(item.quantity_used || 0) * Number(item.unit_selling_price || 0), 0);
@@ -521,7 +522,7 @@ export default function JobDetail() {
               <span className={`badge badge-${job.status}`}>{STATUS_LABELS[job.status] || job.status}</span>
               <span className={`badge badge-${job.priority}`}>{job.priority} Priority</span>
             </div>
-            <p className="job-detail-customer">{job.customer_name}</p>
+            <p className="job-detail-customer">{job.customer_name}{job.branch_name ? ` · ${job.branch_name}` : ''}</p>
             {job.customer_nickname && <p style={{ margin: '0 0 6px', color: 'var(--color-text-secondary)', fontSize: 14 }}>Nickname: {job.customer_nickname}</p>}
             <p className="job-detail-summary">{job.work_type}</p>
           </div>
@@ -545,7 +546,7 @@ export default function JobDetail() {
               setBillingForm(prev => ({ ...prev, expense: billing?.expense ?? totalExpense, service_amount: Number(billing?.service_amount || 0) + Number(billing?.amc_service_waiver || 0) }));
               setShowBillingModal(true);
             }}>
-              <MdAttachMoney /> {billing ? 'View / Edit Bill' : 'Create Bill'}
+              <MdAttachMoney /> {billLocked ? 'View Bill' : billing ? 'View / Edit Bill' : 'Create Bill'}
             </button>
           )}
         </div>
@@ -593,7 +594,7 @@ export default function JobDetail() {
       </div>
 
 
-      <JobItemsEditor job={job} onSaved={load} />
+      <JobItemsEditor job={job} onSaved={load} locked={billLocked} />
 
       {billing && (
         <div className="job-detail-panel" style={{ marginBottom: 16, borderColor: 'rgba(16,185,129,0.3)' }}>
@@ -630,6 +631,13 @@ export default function JobDetail() {
           <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-secondary" onClick={downloadInvoice}><MdDownload /> Download PDF</button>
             <button type="button" className="btn btn-success" onClick={shareInvoiceWhatsApp}><FaWhatsapp /> Send on WhatsApp</button>
+            {user?.role === 'admin' && !billing.report_sent_at && <button type="button" className="btn btn-secondary" onClick={async () => {
+              if (!window.confirm('Confirm that the customer has received this bill?')) return;
+              try {
+                await billingApi.markSent(billing.billing_id);
+                await load();
+              } catch { alert('Unable to confirm the bill was marked sent. Refresh before retrying.'); }
+            }}>Mark Bill Sent</button>}
           </div>
         </div>
       )}
@@ -761,6 +769,7 @@ export default function JobDetail() {
                   </div>
                   <div className="detail-grid" style={{ marginBottom: 10 }}>
                     <div className="detail-item"><span className="detail-label">Service</span><span className="detail-value">{entry.work_type || '-'}</span></div>
+                    {entry.branch_name && <div className="detail-item"><span className="detail-label">Branch</span><span className="detail-value">{entry.branch_name}</span></div>}
                     <div className="detail-item"><span className="detail-label">Staff Attended</span><span className="detail-value">{entry.staff_attended?.join(', ') || '-'}</span></div>
                     <div className="detail-item"><span className="detail-label">Invoice</span><span className="detail-value">{entry.invoice ? `Rs ${Number(entry.invoice.invoice_amount || 0).toFixed(2)}` : 'Not billed'}</span></div>
                     <div className="detail-item"><span className="detail-label">Collected</span><span className="detail-value">{entry.invoice ? `Rs ${Number(entry.invoice.collected_amount || 0).toFixed(2)}` : '-'}</span></div>
@@ -835,9 +844,9 @@ export default function JobDetail() {
 
       {showBillingModal && (
         <div className="modal-overlay" onClick={() => setShowBillingModal(false)}>
-          <form className="modal job-invoice-editor" role="dialog" aria-modal="true" aria-labelledby="job-bill-title" onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); if (!saving) submitBilling(); }}>
+          <form className="modal job-invoice-editor" role="dialog" aria-modal="true" aria-labelledby="job-bill-title" onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); if (!saving && !billLocked) submitBilling(); }}>
             <div className="modal-header">
-              <h3 className="modal-title" id="job-bill-title">{billing ? 'Edit Invoice' : 'Create Invoice'}</h3>
+              <h3 className="modal-title" id="job-bill-title">{billLocked ? 'View Invoice' : billing ? 'Edit Invoice' : 'Create Invoice'}</h3>
               <button type="button" className="btn-icon" aria-label="Close bill editor" onClick={() => setShowBillingModal(false)}>x</button>
             </div>
             <div className="modal-body">
@@ -853,7 +862,7 @@ export default function JobDetail() {
               <section className="job-invoice-step">
                 <small>STEP 02</small>
                 <h4>Invoice items <span className="job-invoice-count">{billItems.length}</span></h4>
-                <JobItemsEditor job={job} onSaved={load} invoice />
+                <JobItemsEditor job={job} onSaved={load} invoice locked={billLocked} />
                 <div className="table-wrapper">
                 <table className="table" aria-label="Invoice line items">
                   <thead><tr><th>Item / Service</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead>
@@ -877,11 +886,11 @@ export default function JobDetail() {
                   <h4>Charges &amp; internal expense</h4>
                   <div className="form-group">
                     <label className="form-label" htmlFor="job-bill-service">Service / other charges (Rs)</label>
-                    <input id="job-bill-service" className="form-input" type="number" min="0" step="0.01" value={billingForm.service_amount} onChange={(event) => setBillingForm((prev) => ({ ...prev, service_amount: event.target.value }))} />
+                    <input id="job-bill-service" className="form-input" type="number" min="0" step="0.01" readOnly={billLocked} value={billingForm.service_amount} onChange={(event) => setBillingForm((prev) => ({ ...prev, service_amount: event.target.value }))} />
                   </div>
                   <div className="form-group">
                     <label className="form-label" htmlFor="job-bill-expense">Internal expense (Rs, not on customer bill)</label>
-                    <input id="job-bill-expense" className="form-input" type="number" min="0" step="0.01" value={billingForm.expense} onChange={(event) => setBillingForm((prev) => ({ ...prev, expense: event.target.value }))} />
+                    <input id="job-bill-expense" className="form-input" type="number" min="0" step="0.01" readOnly={billLocked} value={billingForm.expense} onChange={(event) => setBillingForm((prev) => ({ ...prev, expense: event.target.value }))} />
                   </div>
                 </section>
                 <section className="job-invoice-step job-invoice-summary" aria-labelledby="job-invoice-summary-title">
@@ -900,9 +909,9 @@ export default function JobDetail() {
             </div>
             <div className="modal-footer">
               <button type="button" className="btn btn-secondary" onClick={() => setShowBillingModal(false)}>Cancel</button>
-              <button type="submit" className="btn btn-primary" disabled={saving}>
+              {!billLocked && <button type="submit" className="btn btn-primary" disabled={saving}>
                 {saving ? 'Saving...' : billing ? 'Save changes' : 'Save invoice'}
-              </button>
+              </button>}
             </div>
           </form>
         </div>

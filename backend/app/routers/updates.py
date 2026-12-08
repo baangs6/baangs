@@ -3,6 +3,10 @@ from fastapi import APIRouter, HTTPException, Depends, Query
 from typing import List, Optional
 import pytz
 from pymongo.errors import OperationFailure
+from ..utils.inventory_serials import ensure_serial_unissued, validate_serial
+from ..utils.inventory_costs import unit_stock_cost
+from ..utils.inventory_writes import next_inventory_barcode
+from ..utils.invoice_lock import require_editable_invoice
 from pydantic import BaseModel, Field
 from ..models.daily_update import DailyUpdateCreate, DailyUpdateResponse, DoubtReview, ManualInventoryVerify, LearningEntry
 from ..auth.utils import require_admin, require_admin_or_manager, get_current_user
@@ -50,6 +54,20 @@ def _ms_key(model_number: str, serial_number: str) -> str:
 
 async def _persist_job_update(db, session, data, job, staff_id, staff_name, update_doc,
                               reserved_quantities, transaction_records, inventory_records):
+    if inventory_records or data.service_charge or data.service_bill or data.invoice_amount or data.collected_amount or data.expense:
+        require_editable_invoice(await db.billing.find_one({"job_id": data.job_id}, session=session))
+    stocks = {}
+    for record in inventory_records:
+        barcode = record["barcode"]
+        if barcode not in stocks:
+            stocks[barcode] = await db.inventory.find_one({"barcode": barcode, "status": "active"}, session=session)
+        stock = stocks[barcode]
+        if not stock:
+            raise HTTPException(409, "Inventory changed; please retry the update")
+        validate_serial(stock, record.get("serial_number"), record["quantity_used"])
+        record["unit_purchase_cost"] = unit_stock_cost(stock, record.get("serial_number"))
+        if record.get("serial_number"):
+            await ensure_serial_unissued(db, session, record.get("model_number"), record["barcode"], record["serial_number"], check_quarantine=True)
     for barcode, quantity in reserved_quantities.items():
         updated_item = await db.inventory.find_one_and_update(
             {"barcode": barcode, "status": "active", "current_quantity": {"$gte": quantity}},
@@ -65,6 +83,8 @@ async def _persist_job_update(db, session, data, job, staff_id, staff_name, upda
                 balance += record["quantity_changed"]
                 record["balance_after_transaction"] = balance
 
+    for movement, usage in zip(transaction_records, inventory_records):
+        movement.update(purchase_price=usage.get("unit_purchase_cost"), selling_price=usage["unit_selling_price"])
     await db.daily_updates.insert_one(update_doc, session=session)
     if transaction_records:
         await db.inventory_transactions.insert_many(transaction_records, session=session)
@@ -82,7 +102,7 @@ async def _persist_job_update(db, session, data, job, staff_id, staff_name, upda
             "work_started_by": staff_name or staff_id,
             "work_start_location": update_doc["location"],
         })
-        if map_location:
+        if map_location and not job.get("branch_id"):
             job_update["map_location"] = map_location
     elif data.work_event == "end_work":
         job_update.update({
@@ -91,8 +111,10 @@ async def _persist_job_update(db, session, data, job, staff_id, staff_name, upda
             "work_end_location": update_doc["location"],
         })
 
-    await db.jobs.update_one({"job_id": data.job_id}, {"$set": job_update}, session=session)
-    if data.work_event == "start_work" and job_update.get("map_location") and job.get("customer_id"):
+    result = await db.jobs.update_one({"job_id": data.job_id}, {"$set": job_update}, session=session)
+    if result is not None and not result.matched_count:
+        raise HTTPException(409, "Job no longer exists")
+    if data.work_event == "start_work" and job_update.get("map_location") and job.get("customer_id") and not job.get("branch_id"):
         await db.customers.update_one(
             {"customer_id": job["customer_id"]},
             {"$set": {"map_location": job_update["map_location"]}},
@@ -167,16 +189,6 @@ async def _persist_job_update(db, session, data, job, staff_id, staff_name, upda
             )
 
     await sync_bill(db, job, session=session)
-
-
-async def _generate_next_inventory_barcode(db) -> str:
-    seq = 1
-    while True:
-        candidate = f"BTLC{seq:02d}"
-        exists = await db.inventory.find_one({"barcode": candidate})
-        if not exists:
-            return candidate
-        seq += 1
 
 
 async def _compute_material_amount(db, job_id: str, session=None) -> float:
@@ -420,7 +432,7 @@ async def create_update(data: DailyUpdateCreate, current_user: dict = Depends(ge
                 raise HTTPException(status_code=400, detail=f"Inventory item not found for barcode: {item_usage.barcode}")
 
             model_number = inv_item.get("model_number")
-            serial_number = (item_usage.serial_number or inv_item.get("serial_number") or "").strip()
+            serial_number = validate_serial(inv_item, item_usage.serial_number, item_usage.quantity_used)
             if model_number and serial_number:
                 key = _ms_key(model_number, serial_number)
                 if key in duplicate_key_set:
@@ -450,7 +462,6 @@ async def create_update(data: DailyUpdateCreate, current_user: dict = Depends(ge
                 "serial_number": serial_number or None,
                 "quantity_used": item_usage.quantity_used,
                 "unit_selling_price": float(inv_item.get("selling_price", 0) or 0),
-                "unit_purchase_cost": inv_item.get("purchase_price") or None,
                 "warranty_years": item_usage.warranty_years if "warranty_years" in item_usage.model_fields_set else inv_item.get("warranty_years"),
                 "technician_id": staff_id,
                 "usage_datetime": now_ist_str()
@@ -555,8 +566,22 @@ async def verify_manual_inventory(
     data: ManualInventoryVerify,
     current_user: dict = Depends(require_admin),
 ):
+    if get_db_mode() != "mongo":
+        raise HTTPException(503, "Manual inventory verification requires transactional MongoDB")
     db = get_db()
-    update = await db.daily_updates.find_one({"update_id": update_id})
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(
+                lambda active: _verify_manual_inventory(db, active, update_id, manual_item_id, data, current_user)
+            )
+    except OperationFailure as exc:
+        if exc.code == 20:
+            raise HTTPException(503, "Manual inventory verification requires a MongoDB replica set or sharded cluster") from exc
+        raise
+
+
+async def _verify_manual_inventory(db, session, update_id, manual_item_id, data, current_user):
+    update = await db.daily_updates.find_one({"update_id": update_id}, session=session)
     if not update:
         raise HTTPException(status_code=404, detail="Update not found")
 
@@ -578,7 +603,10 @@ async def verify_manual_inventory(
     item_name = merged_data.get("item_name", "").strip()
     purchase_price = float(merged_data.get("purchase_price") or 0.0)
     selling_price = float(merged_data.get("selling_price") or 0.0)
-    opening_quantity = float(merged_data.get("opening_quantity") or 0.0)
+    opening = merged_data.get("opening_quantity")
+    opening_quantity = float(opening) if opening is not None else qty_used
+    if qty_used <= 0 or opening_quantity < qty_used:
+        raise HTTPException(400, "Opening quantity must cover the quantity used")
     
     if not barcode and not item_name:
          raise HTTPException(status_code=400, detail="Barcode or item name must be provided")
@@ -588,7 +616,16 @@ async def verify_manual_inventory(
     now_str = now_ist_str()
     # Always create a new inventory item from verified manual entry.
     # This prevents overwriting existing item IDs when admin verifies technician entries.
-    barcode = await _generate_next_inventory_barcode(db)
+    barcode = await next_inventory_barcode(db, session)
+    if serial_number:
+        if qty_used != 1 or opening_quantity != 1:
+            raise HTTPException(400, "A single serial number requires one unit")
+        await ensure_serial_unissued(db, session, model_number or "MANUAL", barcode, serial_number, check_quarantine=True)
+    job_id = update["job_id"]
+    require_editable_invoice(await db.billing.find_one({"job_id": job_id}, session=session))
+    result = await db.jobs.update_one({"job_id": job_id}, {"$inc": {"items_revision": 1}}, session=session)
+    if not result.matched_count:
+        raise HTTPException(409, "Job no longer exists")
     item_doc_id = generate_inventory_item_id()
     new_quantity = opening_quantity - qty_used
     new_item = {
@@ -613,10 +650,9 @@ async def verify_manual_inventory(
         "created_at": now_str,
         "updated_at": now_str
     }
-    await db.inventory.insert_one(new_item)
+    await db.inventory.insert_one(new_item, session=session)
 
     # Record Usage & Transaction
-    job_id = update["job_id"]
     technician_id = update.get("assigned_staff_id")
     
     usage_doc = {
@@ -626,7 +662,7 @@ async def verify_manual_inventory(
         "inventory_item_id": item_doc_id,
         "barcode": barcode,
         "item_name": item_name,
-        "model_number": model_number or None,
+        "model_number": model_number or "MANUAL",
         "serial_number": serial_number or None,
         "quantity_used": qty_used,
         "unit_selling_price": selling_price,
@@ -651,13 +687,14 @@ async def verify_manual_inventory(
         "remarks": f"Verified manual usage in job {job_id}"
     }
 
-    await db.job_inventory_usage.insert_one(usage_doc)
-    await db.inventory_transactions.insert_one(txn_doc)
+    await db.job_inventory_usage.insert_one(usage_doc, session=session)
+    await db.inventory_transactions.insert_one(txn_doc, session=session)
 
     from .billing import reconcile_materials, calc_profit
-    billing = await db.billing.find_one({"job_id": job_id})
+    billing = await db.billing.find_one({"job_id": job_id}, session=session)
     if billing:
-        corrected = await reconcile_materials(db, billing)
+        usage = await db.job_inventory_usage.find({"job_id": job_id}, session=session).to_list(None)
+        corrected = await reconcile_materials(db, billing, usage)
         profit, percentage = calc_profit(corrected["invoice_amount"], corrected.get("collected_amount"),
                                          corrected.get("expense"), corrected["material_amount"])
         await db.billing.update_one({"billing_id": billing["billing_id"]}, {"$set": {
@@ -666,7 +703,7 @@ async def verify_manual_inventory(
             **billing_history(billing, corrected),
             **({key: corrected[key] for key in ("material_gross_amount", "service_gross_amount", "amc_product_discount", "amc_service_waiver")}
                if corrected.get("amc_benefits") else {}),
-        }})
+        }}, session=session)
 
     verified_item = {
         **merged_data,
@@ -693,6 +730,7 @@ async def verify_manual_inventory(
     await db.daily_updates.update_one(
         {"update_id": update_id},
         {"$set": {"manual_inventory_items": updated_manual_items}},
+        session=session,
     )
 
     return {"message": "Manual inventory verified and recorded", "item": verified_item}

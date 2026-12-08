@@ -151,6 +151,8 @@ export default function JobCreate() {
   const [error, setError] = useState('');
   const [photo, setPhoto] = useState(null);
   const [form, setForm] = useState({
+    customer_id: state?.customer?.customer_id || null,
+    branch_id: state?.customer?.branches?.length === 1 ? state.customer.branches[0].branch_id : null,
     customer_name: state?.customer?.customer_name || '', customer_nickname: state?.customer?.nickname || '', phone_number: state?.customer?.phone_number || '', location: state?.customer?.location || '', map_location: state?.customer?.map_location || '', site_type: state?.customer?.site_type || '',
     work_type: '', complaint: '', priority: 'medium', is_small_job: false,
     scheduled_date: '', preferred_time: '', assigned_staff_id: '',
@@ -165,13 +167,18 @@ export default function JobCreate() {
   }, []);
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const branches = (customers.find(c => c.customer_id === form.customer_id) || (state?.customer?.customer_id === form.customer_id ? state.customer : null))?.branches || [];
+  const selectedBranch = branches.find(branch => branch.branch_id === form.branch_id);
 
   const handleCustomerChange = (val) => {
-    set('customer_name', val);
-    const existing = customers.find(c => c.customer_name.toLowerCase() === val.toLowerCase() || c.nickname?.toLowerCase() === val.toLowerCase());
+    setForm(f => ({ ...f, customer_name: val, customer_id: null, branch_id: null }));
+    const matches = customers.filter(c => c.customer_name.toLowerCase() === val.toLowerCase() || c.nickname?.toLowerCase() === val.toLowerCase());
+    const existing = matches.length === 1 ? matches[0] : null;
     if (existing) {
       setForm(f => ({
         ...f,
+        customer_id: existing.customer_id,
+        branch_id: existing.branches?.length === 1 ? existing.branches[0].branch_id : null,
         customer_name: existing.customer_name,
         customer_nickname: existing.nickname || '',
         phone_number: existing.phone_number || f.phone_number,
@@ -183,11 +190,14 @@ export default function JobCreate() {
   };
 
   const handlePhoneChange = (val) => {
-    set('phone_number', val);
-    const existing = customers.find(c => c.phone_number === val);
+    setForm(f => ({ ...f, phone_number: val, customer_id: null, branch_id: null }));
+    const matches = customers.filter(c => c.phone_number === val);
+    const existing = matches.length === 1 ? matches[0] : null;
     if (existing) {
       setForm(f => ({
         ...f,
+        customer_id: existing.customer_id,
+        branch_id: existing.branches?.length === 1 ? existing.branches[0].branch_id : null,
         customer_name: existing.customer_name || f.customer_name,
         customer_nickname: existing.nickname || '',
         phone_number: existing.phone_number,
@@ -203,7 +213,7 @@ export default function JobCreate() {
     setLoading(true);
     setError('');
     try {
-      const res = await jobsApi.create(form);
+      const res = await jobsApi.create(selectedBranch ? { ...form, location: selectedBranch.location, map_location: selectedBranch.map_location, site_type: selectedBranch.site_type } : form);
       const jobId = res.data.job_id;
       if (photo) {
         await jobsApi.uploadPhoto(jobId, photo);
@@ -234,6 +244,13 @@ export default function JobCreate() {
         <div className="job-ticket-panel">
           <div className="job-ticket-section-title">Customer Details</div>
           <div className="job-ticket-grid">
+            {branches.length > 0 && <label className="form-group form-full">Service Branch
+              <select className="form-select" required value={form.branch_id || ''} onChange={event => set('branch_id', event.target.value)}>
+                <option value="">Select branch</option>
+                {branches.map(branch => <option key={branch.branch_id} value={branch.branch_id}>{branch.name} · {branch.location}</option>)}
+              </select>
+              {selectedBranch && <span>{selectedBranch.location}{selectedBranch.map_location && ` · ${selectedBranch.map_location}`}</span>}
+            </label>}
             <datalist id="customer-names">
               {customers.map(c => <option key={c.customer_id} value={c.customer_name} label={[c.nickname, c.phone_number].filter(Boolean).join(' - ')} />)}
             </datalist>
@@ -254,15 +271,15 @@ export default function JobCreate() {
             </div>
             <div className="form-group form-full">
               <label className="form-label">Location / Address</label>
-              <input className="form-input" value={form.location} onChange={e => set('location', e.target.value)} placeholder="Site address" />
+              <input className="form-input" value={branches.length ? selectedBranch?.location || '' : form.location} readOnly={branches.length > 0} onChange={e => set('location', e.target.value)} placeholder="Site address" />
             </div>
             <div className="form-group">
               <label className="form-label">Map Location</label>
-              <input className="form-input" value={form.map_location} onChange={e => set('map_location', e.target.value)} placeholder="Google Maps URL or coordinates" />
+              <input className="form-input" value={branches.length ? selectedBranch?.map_location || '' : form.map_location} readOnly={branches.length > 0} onChange={e => set('map_location', e.target.value)} placeholder="Google Maps URL or coordinates" />
             </div>
             <div className="form-group">
               <label className="form-label">Site Type</label>
-              <select className="form-select" value={form.site_type} onChange={e => set('site_type', e.target.value)}>
+              <select className="form-select" value={branches.length ? selectedBranch?.site_type || '' : form.site_type} disabled={branches.length > 0} onChange={e => set('site_type', e.target.value)}>
                 <option value="">Select site type</option>
                 <option value="Home">Home</option>
                 <option value="Office">Office</option>
@@ -314,7 +331,7 @@ export default function JobCreate() {
               <input className="form-input" type="time" value={form.preferred_time} onChange={e => set('preferred_time', e.target.value)} />
             </div>
             <div className="form-group form-full job-ticket-technicians">
-              <AmcIndicator customer={customers.find(c => c.customer_name?.toLowerCase() === form.customer_name.toLowerCase() && c.phone_number === form.phone_number)} location={form.location} />
+              <AmcIndicator customer={customers.find(c => c.customer_id === form.customer_id)} branchId={selectedBranch?.branch_id} location={branches.length ? selectedBranch?.location : form.location} />
               <TechnicianPicker
                 staff={staff}
                 primaryId={form.assigned_staff_id}

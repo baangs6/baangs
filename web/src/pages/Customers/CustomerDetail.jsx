@@ -3,6 +3,7 @@ import { Link, useParams, useNavigate } from 'react-router-dom';
 import { Phone, MapPin, Plus, FileText, ShieldCheck, History, Package, Briefcase } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
 import { customersApi } from '../../api';
+import CustomerBranches from './CustomerBranches';
 import { MdArrowBack, MdWork } from 'react-icons/md';
 import { FaWhatsapp } from 'react-icons/fa';
 import { formatDate } from '../../utils/dateFormat';
@@ -95,6 +96,7 @@ export default function CustomerDetail() {
           {['admin', 'manager'].includes(user?.role) && <button className="btn btn-primary" onClick={() => navigate('/jobs/create', { state: { customer } })}><Plus size={15} /> New Job</button>}
         </div>
       </div>
+      <CustomerBranches key={customer.customer_id} customer={customer} editable={user?.role === 'admin'} onAdded={branch => setCustomer(current => ({ ...current, branches: [...(current.branches || []), branch] }))} />
 
       <div className="profile-overview">
         <section className="profile-contact">
@@ -250,7 +252,7 @@ export default function CustomerDetail() {
                 {jobs.map((j) => (
                   <tr key={j.job_id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/jobs/${j.job_id}`)}>
                     <td><Link className="profile-job-link" to={`/jobs/${j.job_id}`}>{j.job_id}</Link></td>
-                    <td>{j.work_type}</td>
+                    <td>{j.work_type}{j.branch_name && <div>{j.branch_name}</div>}</td>
                     <td><span className={`badge badge-${j.priority}`}>{j.priority}</span></td>
                     <td><span className={`badge badge-${j.status}`}>{STATUS_LABELS[j.status]}</span></td>
                     <td style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>{formatDate(j.service_request_date)}</td>

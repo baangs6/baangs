@@ -22,6 +22,11 @@ class TransactionType(str, Enum):
     STOCK_ADDED = "stock_added"
     STOCK_USED = "stock_used"
     STOCK_ADJUSTED = "stock_adjusted"
+    STOCK_RETURNED = "stock_returned"
+    SUPPLIER_RETURN = "supplier_return"
+    STOCK_RECONCILED = "stock_reconciled"
+    STOCK_QUARANTINED = "stock_quarantined"
+    QUARANTINE_RELEASED = "quarantine_released"
 
 class InventoryItemBase(BaseModel):
     barcode: Optional[str] = None # System generated if not provided

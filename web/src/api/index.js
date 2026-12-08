@@ -86,6 +86,7 @@ export const amcApi = {
   link: (id, data) => api.put(`/jobs/${id}/amc`, data),
 };
 export const customersApi = {
+  addBranch: (id, data) => api.post(`/customers/${encodeURIComponent(id)}/branches`, data),
   list: (params) => api.get('/customers/', { params }),
   listAll: async (params = {}) => {
     const customers = [];
@@ -201,8 +202,25 @@ export const exportApi = {
 
 // Inventory
 export const inventoryApi = {
+  warrantyCases: skip => api.get('/inventory/warranty-service/', { params: { skip } }),
+  warrantyLookup: serial => api.get('/inventory/warranty-service/lookup', { params: { serial } }),
+  createWarrantyCase: data => api.post('/inventory/warranty-service/', data),
+  updateWarrantyCase: (id, data) => api.patch(`/inventory/warranty-service/${encodeURIComponent(id)}`, data),
+  extractReceiptPdf: file => {
+    const data = new FormData();
+    data.append('file', file);
+    return api.post('/inventory/receipts/extract-pdf', data);
+  },
+  valuation: () => api.get('/inventory/valuation'),
+  stockControl: barcode => api.get(`/inventory/${encodeURIComponent(barcode)}/stock-control`),
+  countStock: (barcode, data) => api.post(`/inventory/${encodeURIComponent(barcode)}/reconcile`, data),
+  quarantineStock: (barcode, data) => api.post(`/inventory/${encodeURIComponent(barcode)}/quarantine`, data),
+  releaseStock: (barcode, id, data) => api.post(`/inventory/${encodeURIComponent(barcode)}/quarantine/${encodeURIComponent(id)}/release`, data),
+  receipts: () => api.get('/inventory/receipts/'),
+  receiveStock: data => api.post('/inventory/receipts/', data),
+  returnToSupplier: (id, data) => api.post(`/inventory/receipts/${encodeURIComponent(id)}/returns`, data),
   priceHistory: barcode => api.get(`/inventory/${encodeURIComponent(barcode)}/price-history`),
-  list: () => api.get('/inventory/'),
+  list: params => api.get('/inventory/', { params }),
   get: (barcode) => api.get(`/inventory/${encodeURIComponent(barcode)}`),
   summary: () => api.get('/inventory/summary'),
   transactions: (limit=100) => api.get('/inventory/transactions', { params: { limit } }),

@@ -208,7 +208,7 @@ export default function JobDetailScreen({ route }) {
 
   const loadInventorySuggestions = async () => {
     try {
-      const res = await inventoryApi.list();
+      const res = await inventoryApi.list({ available_only: true });
       setInventorySuggestions(Array.isArray(res.data) ? res.data : []);
     } catch (error) {
       console.warn('Inventory suggestions failed', error);
@@ -350,7 +350,7 @@ export default function JobDetailScreen({ route }) {
     }
     setSearchingItem(true);
     try {
-      const res = await inventoryApi.search(model, serial);
+      const res = await inventoryApi.search(model, serial, true);
       const matches = Array.isArray(res.data?.matches) ? res.data.matches : [];
       if (matches.length > 0) {
         setFoundItem(null);
@@ -605,6 +605,7 @@ export default function JobDetailScreen({ route }) {
         <AmcPanel key={jobId} job={job} styles={styles} />
         <Text style={styles.sectionTitle}>Customer Details</Text>
         <InfoRow styles={styles} label="Name" value={job.customer_name} />
+        {!!job.branch_name && <InfoRow styles={styles} label="Service Branch" value={job.branch_name} />}
         {!!job.customer_nickname && <InfoRow styles={styles} label="Nickname" value={job.customer_nickname} />}
         <InfoRow styles={styles} label="Phone" value={job.phone_number} />
         <InfoRow styles={styles} label="Location" value={job.location || '-'} />

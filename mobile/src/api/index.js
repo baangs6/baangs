@@ -213,7 +213,7 @@ export const usersApi = {
 };
 
 export const inventoryApi = {
-  list: () => api.get('/inventory/'),
+  list: params => api.get('/inventory/', { params }),
   summary: () => api.get('/inventory/summary'),
   transactions: () => api.get('/inventory/transactions'),
   create: (data) => api.post('/inventory/', data),
@@ -221,8 +221,9 @@ export const inventoryApi = {
   delete: (barcode) => api.delete(`/inventory/${barcode}`),
   adjust: (barcode, data) => api.post(`/inventory/${barcode}/adjust`, data),
   get: (barcode) => api.get(`/inventory/${barcode}`),
-  search: (model_number, serial_number) => api.get('/inventory/search', {
+  search: (model_number, serial_number, available_only = false) => api.get('/inventory/search', {
     params: {
+      available_only,
       ...(model_number ? { model_number } : {}),
       ...(serial_number ? { serial_number } : {}),
     },
