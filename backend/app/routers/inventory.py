@@ -245,18 +245,18 @@ async def create_item(data: InventoryItemCreate, current_user: dict = Depends(re
 
 
 async def _create_opening_stock(db, session, data, user):
-    barcode = await next_inventory_barcode(db, session, data.barcode)
-    item_id = generate_inventory_item_id()
     item_doc = data.model_dump()
     serials = catalog_serials(item_doc)
     raw_serials = item_doc.get("serial_numbers") or (item_doc.get("serial_number") or "").split(",")
     if len(serials) != sum(bool(serial.strip()) for serial in raw_serials) or (serials and len(serials) != data.opening_quantity):
         raise HTTPException(400, "Opening quantity must match the number of serials")
+    barcode = await next_inventory_barcode(db, session, data.barcode)
+    item_id = generate_inventory_item_id()
     for serial in sorted(serials.values(), key=str.casefold):
         await ensure_serial_unissued(db, session, data.model_number, barcode, serial, check_quarantine=True)
     item_doc.update(serial_numbers=list(serials.values()), serial_number=", ".join(serials.values()) or None)
     item_doc["_id"] = item_id
-    item_doc["barcode"] = barcode 
+    item_doc["barcode"] = barcode
     
     item_doc["current_quantity"] = data.opening_quantity
     item_doc["created_at"] = now_ist_str()

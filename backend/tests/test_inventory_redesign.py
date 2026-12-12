@@ -29,7 +29,7 @@ class Cursor:
 class Collection:
     def __init__(self, rows=()): self.rows = deepcopy(list(rows)); self.conflict = False
     async def find_one(self, query, **kwargs): return next((deepcopy(row) for row in self.rows if matches(row, query)), None)
-    def find(self, query): return Cursor([row for row in self.rows if matches(row, query)])
+    def find(self, query, projection=None, **kwargs): return Cursor([row for row in self.rows if matches(row, query)])
     async def insert_one(self, row, **kwargs): self.rows.append(deepcopy(row))
     async def find_one_and_update(self, query, changes, **kwargs):
         if self.conflict: return None
@@ -81,6 +81,22 @@ def test_serial_edit_requires_stock_control(monkeypatch):
             await inventory.update_item("B1", InventoryItemUpdate(serial_numbers=["S2"]), {"user_id": "ADMIN"})
         assert error.value.status_code == 409
     asyncio.run(run())
+
+
+def test_generated_barcode_uses_one_catalogue_query(monkeypatch):
+    db = database(monkeypatch)
+    db.inventory.rows = [{"barcode": f"BTLC{i:02d}"} for i in range(1, 1501) if i != 1200]
+    find = db.inventory.find
+    queries = []
+
+    def record_query(*args, **kwargs):
+        queries.append(args)
+        return find(*args, **kwargs)
+
+    monkeypatch.setattr(db.inventory, "find", record_query)
+    monkeypatch.setattr(db.inventory, "find_one", AsyncMock(side_effect=AssertionError("unexpected barcode probe")))
+    assert asyncio.run(inventory.next_inventory_barcode(db, object())) == "BTLC1200"
+    assert len(queries) == 1
 
 
 def test_zero_tax_metadata_and_quoted_csv_import(monkeypatch):

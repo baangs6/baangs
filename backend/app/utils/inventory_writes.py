@@ -26,7 +26,10 @@ async def next_inventory_barcode(db, session, requested=None):
         if await db.inventory.find_one({"barcode": requested}, session=session):
             raise HTTPException(409, "Barcode already exists")
         return requested
+    # Read existing system barcodes in one query instead of probing each number.
     sequence = 1
-    while await db.inventory.find_one({"barcode": f"BTLC{sequence:02d}"}, session=session):
+    cursor = db.inventory.find({"barcode": {"$regex": "^BTLC[0-9]+$"}}, {"barcode": 1, "_id": 0}, session=session)
+    used = {row["barcode"] for row in await cursor.to_list(None)}
+    while f"BTLC{sequence:02d}" in used:
         sequence += 1
     return f"BTLC{sequence:02d}"

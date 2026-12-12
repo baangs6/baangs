@@ -14,7 +14,15 @@ import './InventoryDashboard.css';
 const EMPTY = { item_name: '', model_number: '', category: 'General', brand: '', unit_type: 'Pcs', purchase_price: 0, selling_price: 0, tax_percentage: 18, opening_quantity: 0, minimum_stock_level: 5, warranty: '', connectivity: '', ingress_protection: '', night_vision: '', storage_location: '', supplier: '', remarks: '' };
 const MOVEMENT = { barcode: '', type: 'STOCK_IN', quantity: '', staff_id: '', customer_details: '', amount_paid: '', remarks: '', serial_numbers: [] };
 const CSV_FIELDS = ['item_name', 'model_number', 'serial_numbers', 'unit_type', 'category', 'brand', 'purchase_price', 'selling_price', 'tax_percentage', 'opening_quantity', 'minimum_stock_level', 'warranty', 'connectivity', 'ingress_protection', 'night_vision', 'storage_location', 'supplier', 'remarks'];
-const errorMessage = (error, fallback) => typeof error.response?.data?.detail === 'string' ? error.response.data.detail : fallback;
+const errorMessage = (error, fallback) => {
+  const detail = error.response?.data?.detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) return detail.map(issue => {
+    const field = issue.loc?.slice(1).join(' ').replaceAll('_', ' ');
+    return [field, issue.msg].filter(Boolean).join(': ');
+  }).filter(Boolean).join('; ') || fallback;
+  return fallback;
+};
 const staffName = person => person?.name || person?.full_name || person?.staff_id || '-';
 
 export default function InventoryDashboard() {
@@ -137,8 +145,8 @@ export default function InventoryDashboard() {
   const saveItem = async event => {
     event.preventDefault(); if (busy) return;
     const serials = serialText.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
-    if (new Set(serials).size !== serials.length) { setNotice('Serial numbers must be unique.'); return; }
-    if (modal === 'create' && serials.length > Number(form.opening_quantity)) { setNotice('Serial count cannot exceed opening quantity.'); return; }
+    if (new Set(serials.map(serial => serial.toLowerCase())).size !== serials.length) { setNotice('Serial numbers must be unique.'); return; }
+    if (modal === 'create' && serials.length && serials.length !== Number(form.opening_quantity)) { setNotice('Opening quantity must match the number of serials.'); return; }
     if (modal === 'edit' && serialsOf(target).some(value => !serials.includes(value)) && !window.confirm('Remove recorded serial numbers? Existing job and transaction history will not be changed.')) return;
     setBusy(true); setNotice('');
     try {
@@ -146,7 +154,12 @@ export default function InventoryDashboard() {
       if (modal === 'edit') { delete payload.opening_quantity; delete payload.current_quantity; delete payload.barcode; delete payload._id; }
       await (modal === 'create' ? inventoryApi.create(payload) : inventoryApi.update(target.barcode, payload));
       setModal(null); setNotice('Item saved.'); await load();
-    } catch (err) { setNotice(errorMessage(err, 'Unable to save item. Your entries have been kept.')); }
+    } catch (err) {
+      const uncertain = !err.response || err.response.status >= 500;
+      setNotice(errorMessage(err, uncertain
+        ? 'Could not confirm the save. Your entries are kept. Check Items Master before retrying.'
+        : 'Unable to save item. Your entries have been kept.'));
+    }
     finally { setBusy(false); }
   };
   const deactivate = async () => {
